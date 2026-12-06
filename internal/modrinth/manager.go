@@ -4,12 +4,8 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
-	"slices"
-	"strings"
-	"time"
 
-	"deckanator/internal/config"
-	"deckanator/internal/request"
+	"strings"
 )
 
 // Global Packs loads datapacks from a global folder for every world,
@@ -18,38 +14,16 @@ import (
 // available for the profile's (loader, game version) it is installed
 // alongside the first datapack and takes over pack distribution.
 const (
-	managerSlug = "globalpacks"
+	managerID = "NRLPy2mk"
 	// The game-dir folder Global Packs loads required datapacks from.
 	managerDataDir = "global_packs/required_data"
 )
-
-type managerProject struct {
-	ID          string `json:"id"`
-	Title       string `json:"title"`
-	Description string `json:"description"`
-	IconURL     string `json:"icon_url"`
-}
-
-func fetchManagerProject() (managerProject, error) {
-	var p managerProject
-	err := request.CachedJSON(apiBase+"/project/"+managerSlug, &p, time.Hour)
-	return p, err
-}
 
 // ManagerStatus describes the datapack manager mod for a profile.
 type ManagerStatus struct {
 	Name      string `json:"name"`
 	Installed bool   `json:"installed"`
 	Available bool   `json:"available"`
-}
-
-func versionForGame(vers []Version, mcVersion string) *Version {
-	for i := range vers {
-		if mcVersion == "" || slices.Contains(vers[i].GameVersions, mcVersion) {
-			return &vers[i]
-		}
-	}
-	return nil
 }
 
 // DatapackManagerStatus reports whether the manager mod is installed in
@@ -59,23 +33,23 @@ func DatapackManagerStatus(profileID, loader, mcVersion string) ManagerStatus {
 	if loader == "" || loader == loaderVanilla {
 		return st
 	}
-	proj, err := fetchManagerProject()
+	unlock, err := lockProfile(profileID)
 	if err != nil {
 		return st
 	}
-	st.Name = proj.Title
-	if isManagerInstalled(profileID, proj.ID) {
-		st.Installed = true
+	st.Installed = isManagerInstalled(profileID, managerID)
+	unlock()
+	if st.Installed {
 		st.Available = true
 		return st
 	}
-	vers, err := Versions(proj.ID, mcVersion, "mod", loader)
-	st.Available = err == nil && versionForGame(vers, mcVersion) != nil
+	vers, err := Versions(managerID, mcVersion, typeMod, loader)
+	st.Available = err == nil && len(vers) > 0
 	return st
 }
 
 func isManagerInstalled(profileID, projectID string) bool {
-	mods, err := List(profileID)
+	mods, err := readInstalled(profileID)
 	if err != nil {
 		return false
 	}
@@ -87,39 +61,6 @@ func isManagerInstalled(profileID, projectID string) bool {
 	return false
 }
 
-// ensureDatapackManager installs the manager mod into a fabric-like
-// profile if a matching build exists and it isn't installed yet.
-// Failures are silent: the per-world sync fallback keeps working.
-func ensureDatapackManager(profileID, loader, mcVersion string) {
-	if loader == "" || loader == loaderVanilla {
-		return
-	}
-	proj, err := fetchManagerProject()
-	if err != nil {
-		return
-	}
-	if isManagerInstalled(profileID, proj.ID) {
-		return
-	}
-	vers, err := Versions(proj.ID, mcVersion, "mod", loader)
-	if err != nil {
-		return
-	}
-	chosen := versionForGame(vers, mcVersion)
-	if chosen == nil {
-		return
-	}
-	file := pickPrimary(chosen.Files)
-	if file == nil {
-		return
-	}
-	_ = Install(
-		profileID, proj.ID, proj.Title, proj.Description, "mod",
-		proj.IconURL, chosen.ID, file.URL, file.Filename,
-		loader, mcVersion,
-	)
-}
-
 // SyncDatapacks distributes the profile's data and resource packs to
 // wherever the game will pick them up. With the manager mod installed
 // everything goes to its global folders (stale per-world datapack
@@ -127,8 +68,16 @@ func ensureDatapackManager(profileID, loader, mcVersion string) {
 // load); without it datapacks are mirrored into every world and
 // resource packs are enabled through options.txt.
 func SyncDatapacks(profileID string) {
-	proj, err := fetchManagerProject()
-	if err == nil && isManagerInstalled(profileID, proj.ID) {
+	unlock, err := lockProfile(profileID)
+	if err != nil {
+		return
+	}
+	defer unlock()
+	syncDatapacks(profileID)
+}
+
+func syncDatapacks(profileID string) {
+	if isManagerInstalled(profileID, managerID) {
 		syncManagerPacks(profileID)
 		return
 	}
@@ -137,10 +86,10 @@ func SyncDatapacks(profileID string) {
 }
 
 func syncManagerPacks(profileID string) {
-	profileDir := filepath.Join(config.GameDir(), "profiles", profileID)
+	dir := profileDir(profileID)
 	mirrorZips(
-		filepath.Join(profileDir, "datapacks"),
-		filepath.Join(profileDir, managerDataDir),
+		filepath.Join(dir, "datapacks"),
+		filepath.Join(dir, managerDataDir),
 		func(name string) {
 			// Migration: copies previously synced into worlds would
 			// load twice next to the manager's global copy.
@@ -148,8 +97,8 @@ func syncManagerPacks(profileID string) {
 		},
 	)
 	mirrorZips(
-		filepath.Join(profileDir, "resourcepacks"),
-		filepath.Join(profileDir, managerResourcesDir),
+		filepath.Join(dir, "resourcepacks"),
+		filepath.Join(dir, managerResourcesDir),
 		func(name string) {
 			// Same for packs previously enabled through options.txt.
 			disableResourcePackInOptions(profileID, name)
@@ -171,11 +120,12 @@ func mirrorZips(src, dst string, migrated func(name string)) {
 		}
 		if err := copyIfDiffers(filepath.Join(src, p.Name()), filepath.Join(dst, p.Name())); err != nil {
 			fmt.Printf("[mods] pack sync %s: %v\n", p.Name(), err)
+			continue
 		}
 		migrated(p.Name())
 	}
 }
 
 func removeFromManagerDir(profileID, filename string) {
-	_ = os.Remove(filepath.Join(config.GameDir(), "profiles", profileID, managerDataDir, filename))
+	_ = os.Remove(filepath.Join(profileDir(profileID), managerDataDir, filename))
 }

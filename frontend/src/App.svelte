@@ -123,8 +123,6 @@
   let selectedFabric      = ''  // selected loader version
   let selectedJava        = ''
 
-  $: isFabricLike = FABRIC_LIKE.includes(loader)
-
   function filterMC(list, l, sets) {
     const set = FABRIC_LIKE.includes(l) ? sets[l] : null
     return set && set.size > 0 ? list.filter(v => set.has(v.id)) : list
@@ -197,6 +195,7 @@
 
   function summarizeError(text) {
     if (!text) return ''
+    if (text.includes('mod compatibility:')) return 'Mod compatibility'
     for (const [re, hint] of ERROR_HINTS) {
       if (re.test(text)) return hint
     }
@@ -279,7 +278,7 @@
     analysis = null
     clearTimeout(errorTimer)
     if (error) {
-      autoAnalyze(error)
+      if (!error.includes('mod compatibility:')) autoAnalyze(error)
       // The panel dismisses itself after 30s (mirrored by the countdown
       // strip on the Copy bar), landing focus on the action button.
       errorTimer = setTimeout(dismissError, 30000)
@@ -383,14 +382,13 @@
         selectedMC = filterMC(mcVersions, loader, loaderGameSets)[0]?.id ?? ''
       }
 
-      if (isFabricLike) await loadLoaderVersions(selectedMC)
+      if (FABRIC_LIKE.includes(loader)) await loadLoaderVersions(selectedMC)
       await checkInstalled()
     } catch (e) { error = String(e) }
   }
 
   async function loadLoaderVersions(mcVersion, preferred = '') {
-    // Direct check instead of the reactive isFabricLike: this runs right
-    // after `loader` was assigned, before Svelte re-derives it.
+    // Use the newly selected loader even before the next Svelte update.
     if (!FABRIC_LIKE.includes(loader) || !mcVersion) {
       fabricVersions = []
       selectedFabric = ''
@@ -415,7 +413,7 @@
     }
     checkingInstall = true
     try {
-      const ready = await IsInstalled(loader, selectedMC, isFabricLike ? selectedFabric : '')
+      const ready = await IsInstalled(loader, selectedMC, FABRIC_LIKE.includes(loader) ? selectedFabric : '')
       if (request === installCheck && profile?.id === id) {
         installed = ready
         installedMap = { ...installedMap, [id]: ready }
@@ -444,10 +442,20 @@
       const list = filterMC(mcVersions, loader, loaderGameSets)
       if (!list.find(v => v.id === selectedMC)) selectedMC = list[0]?.id ?? ''
       await loadLoaderVersions(selectedMC)
-    } else if (field === 'mc' && isFabricLike) {
+    } else if (field === 'mc' && FABRIC_LIKE.includes(loader)) {
       await loadLoaderVersions(selectedMC)
     }
     await checkInstalled()
+  }
+
+  async function saveModTarget(id, activeLoader, game, loaderVersion) {
+    const current = profiles.find(p => p.id === id)
+    if (!current) throw new Error('This profile no longer exists')
+    const version = FABRIC_LIKE.includes(activeLoader) ? loaderVersion : ''
+    if (current.loader === activeLoader && current.mcVersion === game && (current.fabricLoaderVersion || '') === version) return
+    const saved = { ...current, loader: activeLoader, mcVersion: game, fabricLoaderVersion: version }
+    await SaveProfile(saved)
+    profiles = profiles.map(p => p.id === id ? saved : p)
   }
 
   async function handleInstall() {
@@ -456,7 +464,7 @@
       ...profile,
       loader,
       mcVersion: selectedMC,
-      fabricLoaderVersion: isFabricLike ? selectedFabric : ''
+      fabricLoaderVersion: FABRIC_LIKE.includes(loader) ? selectedFabric : ''
     }
     const installId = saved.id
     const java = selectedJava
@@ -497,7 +505,7 @@
       ...profile,
       loader,
       mcVersion: selectedMC,
-      fabricLoaderVersion: isFabricLike ? selectedFabric : ''
+      fabricLoaderVersion: FABRIC_LIKE.includes(loader) ? selectedFabric : ''
     })
     try { await Launch(profile.id) }
     catch (e) { if (!stopRequested) error = String(e) }
@@ -813,7 +821,7 @@
   {/if}
 
   {#if modsOpen && profile}
-    <ModsScreen {profile} {loader} mcInstalled={installed} onClose={() => {
+    <ModsScreen {profile} {loader} mcVersion={selectedMC} loaderVersion={selectedFabric} {saveModTarget} mcInstalled={installed && !checkingInstall} onClose={() => {
       modsOpen = false
       tick().then(() => {
         if (lastFocus.mode === 'action') {
@@ -886,7 +894,7 @@
           {installing}
           {launching}
           {progress}
-          disabled={!profile || !selectedMC || (isFabricLike && !selectedFabric) || (!!activeInstallId && !installing)}
+          disabled={!profile || !selectedMC || (FABRIC_LIKE.includes(loader) && !selectedFabric) || (!!activeInstallId && !installing)}
           on:install={handleInstall}
           on:launch={handleLaunch}
           on:stop={handleStop}

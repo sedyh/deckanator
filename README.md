@@ -55,6 +55,14 @@ release candidates. Both download the Flatpak bundle from GitHub Releases.
 
 You can also re-run the install command. It preserves existing Steam artwork.
 
+## Mod dependencies
+
+Open **Mods → Installed → Repair dependencies** to repair an existing profile.
+Deckanator keeps compatible builds, downloads missing dependencies and replaces
+incompatible files with builds for the profile’s Minecraft version and loader.
+If two projects require conflicting builds, the launcher identifies them before
+applying changes.
+
 ## Steam Artwork
 
 Artwork is embedded in the installer binary from `cmd/installer/assets/`:

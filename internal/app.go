@@ -246,16 +246,53 @@ func (a *App) SearchMods(query, mcVersion, loader, sortBy string, offset int, sh
 	return modrinth.Search(query, mcVersion, loader, sortBy, offset, showMods, showDatapacks, showResourcepacks)
 }
 
-// GetModVersions lists available Modrinth versions for a project.
-func (a *App) GetModVersions(projectID, mcVersion, projectType, loader string) ([]modrinth.Version, error) {
-	return modrinth.Versions(projectID, mcVersion, projectType, loader)
+// GetModVersions returns only installable builds and explains an empty result.
+func (a *App) GetModVersions(ctx context.Context, projectID, mcVersion, projectType, loader string) (modrinth.Choices, error) {
+	return modrinth.VersionChoices(ctx, projectID, mcVersion, projectType, loader)
 }
 
-// InstallMod downloads and registers a mod (and its required deps).
-// loader and mcVersion describe the profile so datapack installs can
-// pull in the datapack manager mod when one is available.
-func (a *App) InstallMod(profileID, projectID, title, description, projectType, iconURL, versionID, downloadURL, filename, loader, mcVersion string) error {
-	return modrinth.Install(profileID, projectID, title, description, projectType, iconURL, versionID, downloadURL, filename, loader, mcVersion)
+// InstallMod resolves all files from Modrinth for the active profile target.
+func (a *App) InstallMod(ctx context.Context, profileID, projectID, versionID, projectType, loader, mcVersion, loaderVersion string) error {
+	target, err := modTarget(profileID, loader, mcVersion, loaderVersion)
+	if err != nil {
+		return err
+	}
+	return modrinth.Install(ctx, profileID, projectID, versionID, projectType, target)
+}
+
+// RepairMods repairs the installed set, including files installed by old releases.
+func (a *App) RepairMods(ctx context.Context, profileID, loader, mcVersion, loaderVersion string) (int, error) {
+	target, err := modTarget(profileID, loader, mcVersion, loaderVersion)
+	if err != nil {
+		return 0, err
+	}
+	return modrinth.Repair(ctx, profileID, target)
+}
+
+func profileModTarget(p profile.Profile) modrinth.Target {
+	lv := p.FabricLoaderVersion
+	if lv == "" && minecraft.IsFabricLike(p.Loader) {
+		lv = minecraft.InstalledLoaderVersion(p.Loader, p.MCVersion)
+	}
+	return modrinth.Target{Game: p.MCVersion, Loader: p.Loader, LoaderVersion: lv}
+}
+
+func modTarget(id, loader, game, loaderVersion string) (modrinth.Target, error) {
+	profiles, err := profile.Load()
+	if err != nil {
+		return modrinth.Target{}, err
+	}
+	for _, p := range profiles {
+		if p.ID != id {
+			continue
+		}
+		t := profileModTarget(p)
+		if t.Loader != loader || t.Game != game || (loaderVersion != "" && loaderVersion != t.LoaderVersion) {
+			return modrinth.Target{}, fmt.Errorf("profile target changed to %s %s; reopen Mods", t.Loader, t.Game)
+		}
+		return t, nil
+	}
+	return modrinth.Target{}, fmt.Errorf("profile %s no longer exists", id)
 }
 
 // GetDatapackManagerStatus reports whether the datapack manager mod is
@@ -384,6 +421,9 @@ func (a *App) Launch(profileID string) error {
 	for _, p := range profiles {
 		if p.ID != profileID {
 			continue
+		}
+		if err := modrinth.CheckProfile(profileID, profileModTarget(p)); err != nil {
+			return fmt.Errorf("mod compatibility: %w. Open Mods → Installed → Repair dependencies", err)
 		}
 		// Worlds created since the last sync need the profile's datapacks
 		// copied in before the game starts.

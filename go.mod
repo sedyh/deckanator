@@ -3,6 +3,7 @@ module deckanator
 go 1.26.11
 
 require (
+	github.com/gofrs/flock v0.13.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/sync v0.23.0
 	golang.org/x/sys v0.48.0
@@ -171,7 +172,6 @@ require (
 	github.com/gobwas/glob v0.2.3 // indirect
 	github.com/godbus/dbus/v5 v5.2.2 // indirect
 	github.com/godoc-lint/godoc-lint v0.11.2 // indirect
-	github.com/gofrs/flock v0.13.0 // indirect
 	github.com/golang/groupcache v0.0.0-20241129210726-2c02b8208cf8 // indirect
 	github.com/golang/protobuf v1.5.4 // indirect
 	github.com/golangci/asciicheck v0.5.0 // indirect

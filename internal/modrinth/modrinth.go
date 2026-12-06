@@ -10,16 +10,22 @@ import (
 	"io"
 	"log"
 	"net/http"
-	"net/url"
+
 	"os"
 	"path/filepath"
 	"strings"
 
-	"deckanator/internal/config"
 	"deckanator/internal/errs"
 )
 
 const (
+	minecraftID      = "minecraft"
+	fabricLoaderID   = "fabricloader"
+	depIncompatible  = "incompatible"
+	loaderFabric     = "fabric"
+	loaderQuilt      = "quilt"
+	typeMod          = "mod"
+	depRequired      = "required"
 	apiBase          = "https://api.modrinth.com/v2"
 	typeDatapack     = "datapack"
 	typeResourcepack = "resourcepack"
@@ -51,12 +57,14 @@ type Dependency struct {
 	ProjectID      string `json:"project_id"`
 	VersionID      string `json:"version_id"`
 	DependencyType string `json:"dependency_type"`
+	FileName       string `json:"file_name,omitempty"`
 }
 
 // File is one downloadable file attached to a Version.
 type File struct {
 	URL      string            `json:"url"`
 	Filename string            `json:"filename"`
+	Size     int64             `json:"size"`
 	Primary  bool              `json:"primary"`
 	FileType string            `json:"file_type"`
 	Hashes   map[string]string `json:"hashes"`
@@ -77,14 +85,16 @@ type Version struct {
 
 // Installed is the per-profile bookkeeping record written to .meta/.
 type Installed struct {
-	ProjectID   string `json:"project_id"`
-	Filename    string `json:"filename"`
-	Title       string `json:"title"`
-	Description string `json:"description,omitempty"`
-	VersionID   string `json:"version_id"`
-	ProjectType string `json:"project_type,omitempty"`
-	IconURL     string `json:"icon_url,omitempty"`
-	Hash        string `json:"hash,omitempty"`
+	ProjectID    string       `json:"project_id"`
+	Filename     string       `json:"filename"`
+	Title        string       `json:"title"`
+	Description  string       `json:"description,omitempty"`
+	VersionID    string       `json:"version_id"`
+	ProjectType  string       `json:"project_type,omitempty"`
+	IconURL      string       `json:"icon_url,omitempty"`
+	Hash         string       `json:"hash,omitempty"`
+	Dependencies []Dependency `json:"dependencies,omitempty"`
+	Automatic    bool         `json:"automatic,omitempty"`
 	// Resource packs bundled with a datapack version
 	// (file_type "required-resource-pack" on Modrinth).
 	ResourcePacks []string `json:"resource_packs,omitempty"`
@@ -97,178 +107,15 @@ type Info struct {
 }
 
 func modsDir(profileID string) string {
-	return filepath.Join(config.GameDir(), "profiles", profileID, "mods")
+	return filepath.Join(profileDir(profileID), "mods")
 }
 
 func metaDir(profileID string) string {
-	return filepath.Join(config.GameDir(), "profiles", profileID, ".meta")
+	return filepath.Join(profileDir(profileID), ".meta")
 }
 
 func metaPath(profileID, projectID string) string {
 	return filepath.Join(metaDir(profileID), projectID+".meta")
-}
-
-// Search queries /search and returns hits plus a total count.
-func Search(query, mcVersion, loader, sortBy string, offset int, showMods, showDatapacks, showResourcepacks bool) (_ SearchResponse, e error) {
-	var facetGroups []string
-	if showMods || showDatapacks || showResourcepacks {
-		var items []string
-		if showMods {
-			items = append(items, `"project_type:mod"`)
-		}
-		if showDatapacks {
-			items = append(items, `"project_type:datapack"`)
-		}
-		if showResourcepacks {
-			items = append(items, `"project_type:resourcepack"`)
-		}
-		facetGroups = append(facetGroups, "["+strings.Join(items, ",")+"]")
-	}
-	if mcVersion != "" {
-		facetGroups = append(facetGroups, fmt.Sprintf(`["versions:%s"]`, mcVersion))
-	}
-	if showMods && !showDatapacks && !showResourcepacks && loader != "" {
-		items := make([]string, 0, 2)
-		for _, l := range compatibleLoaders(loader) {
-			items = append(items, fmt.Sprintf(`"categories:%s"`, l))
-		}
-		facetGroups = append(facetGroups, "["+strings.Join(items, ",")+"]")
-	}
-	if sortBy == "" {
-		if query != "" {
-			sortBy = "relevance"
-		} else {
-			sortBy = "downloads"
-		}
-	}
-
-	params := url.Values{}
-	if query != "" {
-		params.Set("query", query)
-	}
-	if len(facetGroups) > 0 {
-		params.Set("facets", "["+strings.Join(facetGroups, ",")+"]")
-	}
-	params.Set("limit", "20")
-	params.Set("offset", fmt.Sprintf("%d", offset))
-	params.Set("index", sortBy)
-
-	reqURL := apiBase + "/search?" + params.Encode()
-	resp, err := http.Get(reqURL)
-	if err != nil {
-		return SearchResponse{}, err
-	}
-	defer errs.Close(&e, resp.Body)
-
-	var raw SearchResponse
-	if err := json.NewDecoder(resp.Body).Decode(&raw); err != nil {
-		return SearchResponse{}, err
-	}
-	return raw, nil
-}
-
-// compatibleLoaders expands a loader to everything it can load: Quilt
-// runs Fabric mods, so quilt profiles search both ecosystems.
-func compatibleLoaders(loader string) []string {
-	if loader == "quilt" {
-		return []string{"quilt", "fabric"}
-	}
-	return []string{loader}
-}
-
-func loadersJSON(loader string) string {
-	quoted := make([]string, 0, 2)
-	for _, l := range compatibleLoaders(loader) {
-		quoted = append(quoted, fmt.Sprintf("%q", l))
-	}
-	return "[" + strings.Join(quoted, ",") + "]"
-}
-
-// Versions returns project versions matching the (mcVersion, loader)
-// filter, falling back to loader-only if nothing matches.
-func Versions(projectID, mcVersion, projectType, loader string) ([]Version, error) {
-	actualLoader := loader
-	switch projectType {
-	case typeDatapack:
-		actualLoader = typeDatapack
-	case typeResourcepack:
-		// Resource pack versions are tagged with the pseudo-loader
-		// "minecraft" on Modrinth.
-		actualLoader = "minecraft"
-	}
-
-	params := url.Values{}
-	if mcVersion != "" {
-		params.Set("game_versions", fmt.Sprintf(`["%s"]`, mcVersion))
-	}
-	if actualLoader != "" {
-		params.Set("loaders", loadersJSON(actualLoader))
-	}
-
-	vers, err := fetchVersions(projectID, params)
-	if err != nil {
-		return nil, err
-	}
-	if len(vers) == 0 && mcVersion != "" {
-		fallback := url.Values{}
-		if actualLoader != "" {
-			fallback.Set("loaders", loadersJSON(actualLoader))
-		}
-		return fetchVersions(projectID, fallback)
-	}
-	return vers, nil
-}
-
-func fetchVersions(projectID string, params url.Values) (_ []Version, e error) {
-	resp, err := http.Get(fmt.Sprintf("%s/project/%s/version?%s", apiBase, projectID, params.Encode()))
-	if err != nil {
-		return nil, err
-	}
-	defer errs.Close(&e, resp.Body)
-	var vers []Version
-	if err := json.NewDecoder(resp.Body).Decode(&vers); err != nil {
-		return nil, err
-	}
-	return vers, nil
-}
-
-// Install downloads the given file into the profile's mods/datapacks
-// directory and records a .meta entry. Required dependencies are
-// resolved recursively. loader and mcVersion describe the profile and
-// drive the datapack manager auto-install.
-func Install(profileID, projectID, title, description, projectType, iconURL, versionID, downloadURL, filename, loader, mcVersion string) error {
-	dir := installDir(profileID, projectType, filename)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(metaDir(profileID), 0o755); err != nil {
-		return err
-	}
-	if err := downloadToFile(dir, filename, downloadURL); err != nil {
-		return err
-	}
-	meta := Installed{
-		ProjectID:   projectID,
-		Filename:    filename,
-		Title:       title,
-		Description: description,
-		VersionID:   versionID,
-		ProjectType: projectType,
-		IconURL:     iconURL,
-		Hash:        fileHash(filepath.Join(dir, filename)),
-	}
-	if projectType == typeDatapack {
-		meta.ResourcePacks = installBundledResourcePacks(profileID, versionID)
-	}
-	data, _ := json.Marshal(meta)
-	if err := os.WriteFile(metaPath(profileID, projectID), data, 0o644); err != nil {
-		return err
-	}
-	if projectType == typeDatapack || projectType == typeResourcepack {
-		ensureDatapackManager(profileID, loader, mcVersion)
-		SyncDatapacks(profileID)
-	}
-	return installDeps(profileID, versionID)
 }
 
 // syncWorldDatapacks mirrors the profile's global datapacks folder into
@@ -276,12 +123,12 @@ func Install(profileID, projectID, title, description, projectType, iconURL, ver
 // own saves/<world>/datapacks directory — the profile-level folder is
 // invisible to the game, it's just our source of truth.
 func syncWorldDatapacks(profileID string) {
-	src := filepath.Join(config.GameDir(), "profiles", profileID, "datapacks")
+	src := filepath.Join(profileDir(profileID), "datapacks")
 	packs, err := os.ReadDir(src)
 	if err != nil || len(packs) == 0 {
 		return
 	}
-	savesDir := filepath.Join(config.GameDir(), "profiles", profileID, "saves")
+	savesDir := filepath.Join(profileDir(profileID), "saves")
 	worlds, err := os.ReadDir(savesDir)
 	if err != nil {
 		return
@@ -311,17 +158,31 @@ func copyIfDiffers(src, dst string) error {
 		return err
 	}
 	if di, err := os.Stat(dst); err == nil && di.Size() == si.Size() {
-		return nil
+		if hash := fileHash(src); hash != "" && hash == fileHash(dst) {
+			return nil
+		}
 	}
-	data, err := os.ReadFile(src)
+	in, err := os.Open(src)
 	if err != nil {
 		return err
 	}
-	return os.WriteFile(dst, data, 0o644)
+	defer func() { _ = in.Close() }()
+	out, err := os.CreateTemp(filepath.Dir(dst), ".pack-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = out.Close(); _ = os.Remove(out.Name()) }()
+	if _, err := io.Copy(out, in); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dst)
 }
 
 func removeFromWorlds(profileID, filename string) {
-	savesDir := filepath.Join(config.GameDir(), "profiles", profileID, "saves")
+	savesDir := filepath.Join(profileDir(profileID), "saves")
 	worlds, err := os.ReadDir(savesDir)
 	if err != nil {
 		return
@@ -332,119 +193,6 @@ func removeFromWorlds(profileID, filename string) {
 		}
 		_ = os.Remove(filepath.Join(savesDir, w.Name(), "datapacks", filename))
 	}
-}
-
-func installDeps(profileID, versionID string) (e error) {
-	resp, err := http.Get(apiBase + "/version/" + versionID)
-	if err != nil {
-		return err
-	}
-	defer errs.Close(&e, resp.Body)
-	var ver Version
-	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
-		return err
-	}
-
-	installed, _ := List(profileID)
-	known := make(map[string]bool, len(installed))
-	for _, m := range installed {
-		known[m.ProjectID] = true
-	}
-
-	for _, dep := range ver.Dependencies {
-		if dep.DependencyType != "required" || dep.ProjectID == "" || known[dep.ProjectID] {
-			continue
-		}
-		if err := installOneDep(profileID, dep, ver.Loaders); err != nil {
-			log.Printf("[mods] dep %s: %v", dep.ProjectID, err)
-		}
-	}
-	return nil
-}
-
-func installOneDep(profileID string, dep Dependency, parentLoaders []string) (e error) {
-	var ver Version
-	switch {
-	case dep.VersionID != "":
-		r, err := http.Get(apiBase + "/version/" + dep.VersionID)
-		if err != nil {
-			return err
-		}
-		defer errs.Close(&e, r.Body)
-		if err := json.NewDecoder(r.Body).Decode(&ver); err != nil {
-			return err
-		}
-	default:
-		params := url.Values{}
-		for _, ldr := range parentLoaders {
-			params.Set("loaders", fmt.Sprintf(`["%s"]`, ldr))
-			break
-		}
-		r, err := http.Get(apiBase + "/project/" + dep.ProjectID + "/version?" + params.Encode())
-		if err != nil {
-			return err
-		}
-		defer errs.Close(&e, r.Body)
-		var vers []Version
-		if err := json.NewDecoder(r.Body).Decode(&vers); err != nil {
-			return err
-		}
-		if len(vers) == 0 {
-			return fmt.Errorf("no versions")
-		}
-		ver = vers[0]
-	}
-
-	file := pickPrimary(ver.Files)
-	if file == nil {
-		return fmt.Errorf("no files")
-	}
-
-	// Best-effort: enrich with project metadata; ignore failures.
-	var proj struct {
-		Title       string `json:"title"`
-		Description string `json:"description"`
-		IconURL     string `json:"icon_url"`
-	}
-	if r, err := http.Get(apiBase + "/project/" + dep.ProjectID); err == nil {
-		_ = json.NewDecoder(r.Body).Decode(&proj)
-		_ = r.Body.Close()
-	}
-
-	dir := installDir(profileID, "mod", file.Filename)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
-		return err
-	}
-	if err := os.MkdirAll(metaDir(profileID), 0o755); err != nil {
-		return err
-	}
-	if err := downloadToFile(dir, file.Filename, file.URL); err != nil {
-		return err
-	}
-	m := Installed{
-		ProjectID:   dep.ProjectID,
-		Filename:    file.Filename,
-		Title:       proj.Title,
-		Description: proj.Description,
-		VersionID:   ver.ID,
-		ProjectType: "mod",
-		IconURL:     proj.IconURL,
-		Hash:        fileHash(filepath.Join(dir, file.Filename)),
-	}
-	data, _ := json.Marshal(m)
-	return os.WriteFile(metaPath(profileID, dep.ProjectID), data, 0o644)
-}
-
-func pickPrimary(files []File) *File {
-	for i := range files {
-		if files[i].Primary {
-			return &files[i]
-		}
-	}
-	if len(files) > 0 {
-		return &files[0]
-	}
-	return nil
 }
 
 // FetchInfo returns fresh icon/description for a project and refreshes
@@ -460,6 +208,11 @@ func FetchInfo(profileID, projectID string) (_ Info, e error) {
 		return Info{}, err
 	}
 
+	unlock, err := lockProfile(profileID)
+	if err != nil {
+		return proj, err
+	}
+	defer unlock()
 	metaFile := metaPath(profileID, projectID)
 	data, err := os.ReadFile(metaFile)
 	if err != nil {
@@ -485,38 +238,79 @@ func FetchInfo(profileID, projectID string) (_ Info, e error) {
 	return proj, nil
 }
 
-// Delete removes a mod's file and its .meta entry.
+// Delete removes a project and its files, retaining packs shared with another project.
 func Delete(profileID, projectID string) error {
-	mods, err := List(profileID)
+	unlock, err := lockProfile(profileID)
 	if err != nil {
 		return err
 	}
+	defer unlock()
+	mods, err := readInstalled(profileID)
+	if err != nil {
+		return err
+	}
+	target := Installed{}
+	keep := map[string]bool{}
 	for _, m := range mods {
 		if m.ProjectID == projectID {
-			dir := installDir(profileID, m.ProjectType, m.Filename)
-			_ = os.Remove(filepath.Join(dir, m.Filename))
-			if m.ProjectType == typeDatapack {
-				removeFromWorlds(profileID, m.Filename)
-				removeFromManagerDir(profileID, m.Filename)
-				for _, rp := range m.ResourcePacks {
-					removeResourcePack(profileID, rp)
-				}
+			target = m
+			continue
+		}
+		for _, dep := range m.Dependencies {
+			if dep.DependencyType == depRequired && dep.ProjectID == projectID {
+				return fmt.Errorf("required by %s; remove it first", m.Title)
 			}
-			if m.ProjectType == typeResourcepack {
-				removeResourcePack(profileID, m.Filename)
-			}
-			break
+		}
+		for _, path := range ownedFiles(profileID, m) {
+			keep[path] = true
 		}
 	}
-	return os.Remove(metaPath(profileID, projectID))
+	if target.ProjectID == "" {
+		return nil
+	}
+	metas, err := metaFiles(profileID)
+	if err != nil {
+		return err
+	}
+	remove := changes{}
+	for _, name := range metas[projectID] {
+		remove[filepath.Join(".meta", name)] = ""
+	}
+	var obsolete []string
+	for _, path := range ownedFiles(profileID, target) {
+		if !keep[path] {
+			remove[path] = ""
+			obsolete = append(obsolete, path)
+		}
+	}
+	dir := profileDir(profileID)
+	if err := os.RemoveAll(filepath.Join(dir, workName)); err != nil {
+		return err
+	}
+	if err := remove.apply(dir); err != nil {
+		return err
+	}
+	for _, path := range obsolete {
+		removePackCopies(profileID, path)
+	}
+	syncDatapacks(profileID)
+	return os.RemoveAll(filepath.Join(dir, workName))
 }
 
 // List returns all installed mods for profileID, reconciling .meta files
 // with what is actually on disk along the way.
 func List(profileID string) ([]Installed, error) {
+	unlock, err := lockProfile(profileID)
+	if err != nil {
+		return nil, err
+	}
+	defer unlock()
 	deduplicateMetas(profileID)
-	go recoverOrphans(profileID)
+	recoverOrphans(profileID)
+	return readInstalled(profileID)
+}
 
+func readInstalled(profileID string) ([]Installed, error) {
 	dir := metaDir(profileID)
 	entries, err := os.ReadDir(dir)
 	if os.IsNotExist(err) {
@@ -548,36 +342,12 @@ func List(profileID string) ([]Installed, error) {
 
 func installDir(profileID, projectType, filename string) string {
 	if projectType == typeDatapack && strings.HasSuffix(strings.ToLower(filename), extZip) {
-		return filepath.Join(config.GameDir(), "profiles", profileID, "datapacks")
+		return filepath.Join(profileDir(profileID), "datapacks")
 	}
 	if projectType == typeResourcepack {
 		return resourcepacksDir(profileID)
 	}
 	return modsDir(profileID)
-}
-
-func downloadToFile(dir, filename, rawURL string) (e error) {
-	resp, err := http.Get(rawURL)
-	if err != nil {
-		return err
-	}
-	defer errs.Close(&e, resp.Body)
-	dest := filepath.Join(dir, filename)
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
-	if err != nil {
-		return err
-	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
-		_ = f.Close()
-		_ = os.Remove(tmp)
-		return err
-	}
-	if err := f.Close(); err != nil {
-		_ = os.Remove(tmp)
-		return err
-	}
-	return os.Rename(tmp, dest)
 }
 
 func fileHash(path string) string {
@@ -603,7 +373,7 @@ func recoverOrphans(profileID string) {
 		exts []string
 	}{
 		{modsDir(profileID), []string{".jar"}},
-		{filepath.Join(config.GameDir(), "profiles", profileID, "datapacks"), []string{extZip}},
+		{filepath.Join(profileDir(profileID), "datapacks"), []string{extZip}},
 		{resourcepacksDir(profileID), []string{extZip}},
 	}
 	for _, d := range dirs {
@@ -665,7 +435,7 @@ func recoverOrphansFromDir(dir string, exts []string, dirPath string, trackedHas
 			continue
 		}
 
-		projectType := "mod"
+		projectType := typeMod
 		if ext == extZip {
 			projectType = typeDatapack
 		}

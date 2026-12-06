@@ -1,7 +1,7 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
   import {
-    SearchMods, GetModVersions, InstallMod, DeleteMod, ListMods, FetchModInfo, CountWorlds,
+    SearchMods, GetModVersions, InstallMod, RepairMods, DeleteMod, ListMods, FetchModInfo, CountWorlds,
     GetDatapackManagerStatus, SetOnScreenKeyboard
   } from '../../bindings/deckanator/internal/app.js'
   import SteamSelect from './SteamSelect.svelte'
@@ -12,8 +12,11 @@
   // Effective loader of the app flow; profile.loader stays "vanilla"
   // until the profile is installed, so it can't be used for filtering.
   export let loader = 'fabric'
+  export let mcVersion = ''
+  export let loaderVersion = ''
   export let mcInstalled = false
   export let onClose = () => {}
+  export let saveModTarget = async () => {}
 
   const PAGE_SIZE = 20
 
@@ -37,6 +40,14 @@
   let selectedVersionId = ''
   let installing        = false
   let installError      = ''
+  let repairResult      = ''
+  let repairing         = false
+  let versionLoading    = false
+  let versionError      = ''
+  let versionReason     = ''
+  let selectionRequest  = 0
+  let searchRequest     = 0
+  let repairBtnEl
 
   // 'left' | 'right'
   let focusCol  = 'right'
@@ -61,15 +72,15 @@
   // The include toggles and the query filter the installed view locally:
   // in search mode they travel to the server as facets instead.
   function installedVisible(r, mods, datapacks, resourcepacks, q) {
-    const isDp = r.project_type === 'datapack' || r.categories?.includes('datapack')
-    const isRp = r.project_type === 'resourcepack'
+    const isDp = (r.installed_kind || r.project_type) === 'datapack'
+    const isRp = (r.installed_kind || r.project_type) === 'resourcepack'
     const typeOk = isDp ? datapacks : isRp ? resourcepacks : mods
     return typeOk && (!q || (r.title ?? '').toLowerCase().includes(q))
   }
 
   $: installedList = installedMods.map(m => {
       const found = results.find(r => r.project_id === m.project_id)
-      return found ?? {
+      return found ? { ...found, installed_kind: m.project_type } : {
         project_id:   m.project_id,
         title:        m.title,
         description:  m.description ?? '',
@@ -91,43 +102,53 @@
     .find(v => v.id === selectedVersionId)
     ?.files?.some(f => f.file_type === 'required-resource-pack')
 
-  // Background bundle detection for the whole page: datapack hits get
-  // their newest matching version fetched (4 at a time, cached per
-  // project for the screen's lifetime) so "+ Resources" shows up in the
-  // list without selecting each item.
-  let bundleByProject = {}
-
-  function prefetchBundles(hits) {
-    const queue = hits.filter(h =>
-      h.categories?.includes('datapack') && bundleByProject[h.project_id] === undefined)
+  // Project search hits cover all loaders. Show a game badge only after
+  // Modrinth returns an actual file for the profile's loader and game.
+  let builds = {}
+  const requests = new Map()
+  function kindOf(mod) {
+    if (mod.installed_kind) return mod.installed_kind
+    if (mod.project_type === 'resourcepack') return 'resourcepack'
+    return mod.project_type === 'datapack' || (filterDatapacks && mod.categories?.includes('datapack')) ? 'datapack' : 'mod'
+  }
+  function buildKey(mod) {
+    return JSON.stringify([mod.project_id, kindOf(mod), mcVersion, loader])
+  }
+  function getBuilds(mod) {
+    const key = buildKey(mod)
+    if (builds[key]) return Promise.resolve(builds[key])
+    if (!requests.has(key)) {
+      requests.set(key, GetModVersions(mod.project_id, mcVersion, kindOf(mod), loader)
+        .then(result => {
+          builds = { ...builds, [key]: result }
+          return result
+        }).finally(() => requests.delete(key)))
+    }
+    return requests.get(key)
+  }
+  function prefetchBuilds(hits, revision) {
+    const queue = [...hits]
     const worker = async () => {
-      while (queue.length > 0) {
-        const h = queue.shift()
-        let bundled = false
-        try {
-          const vers = await GetModVersions(h.project_id, profile.mcVersion ?? '', 'datapack', loader)
-          bundled = !!vers?.[0]?.files?.some(f => f.file_type === 'required-resource-pack')
-        } catch {}
-        bundleByProject = { ...bundleByProject, [h.project_id]: bundled }
+      while (queue.length && revision === searchRequest) {
+        try { await getBuilds(queue.shift()) } catch { /* selection offers a retry */ }
       }
     }
-    Promise.all(Array.from({ length: 4 }, worker)).catch(() => {})
+    for (let i = 0; i < Math.min(hits.length, 4); i++) worker()
   }
 
-  // Rows are enriched with the installed meta's bundled resource pack
-  // list (or the selected version's detection), so datapacks that ship
-  // textures carry a badge.
   $: displayList = (filterInstalled
     ? installedList.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE)
     : results
   ).map(r => {
     const meta = installedMods.find(m => m.project_id === r.project_id)
-    if (meta?.resource_packs?.length) return { ...r, resource_packs: meta.resource_packs }
-    if (r.project_id === selectedMod?.project_id && selectedBundledRP) {
-      return { ...r, resource_packs: ['bundled'] }
-    }
-    if (bundleByProject[r.project_id]) return { ...r, resource_packs: ['bundled'] }
-    return r
+    const confirmed = builds[buildKey(r)]
+    const versions = confirmed?.versions ?? []
+    const installedMatches = meta && versions.some(v => v.id === meta.version_id)
+    const bundled = versions[0]?.files?.some(f => f.file_type === 'required-resource-pack')
+    return { ...r, verifiedGame: (meta ? installedMatches : versions.length) ? mcVersion : '',
+      checkInstalled: meta && confirmed && !installedMatches,
+      resource_packs: meta?.resource_packs?.length ? meta.resource_packs :
+        (r.project_id === selectedMod?.project_id ? selectedBundledRP : bundled) ? ['bundled'] : [] }
   })
 
   // A shrinking list (filters, search) must not leave the cursor
@@ -164,7 +185,7 @@
   }
 
   $: versionOptions = (() => {
-    const mcVer = profile.mcVersion ?? ''
+    const mcVer = mcVersion
     const opts = modVersions.map(v => ({
       value: v.id,
       label: cleanVersionLabel(v.version_number, mcVer, v.version_type),
@@ -183,15 +204,17 @@
   // Vanilla runs no loader, so only datapacks make sense there.
   $: modsAllowed = loader !== 'vanilla'
 
-  $: rightZones = buildRightZones(selectedMod, versionOptions, mcInstalled, modsAllowed)
+  $: rightZones = buildRightZones(selectedMod, versionOptions, mcInstalled, modsAllowed, filterInstalled && installedMods.length > 0)
 
-  function buildRightZones(mod, versions, hasMC, allowMods) {
+  function buildRightZones(mod, versions, hasMC, allowMods, canRepair) {
     const z = ['search']
     if (hasMC) z.push('f-installed')
     if (allowMods) z.push('f-mods')
     z.push('f-datapacks', 'f-resourcepacks', 'sort', 'pager')
     if (mod && versions.length > 0) z.push('version')
-    z.push('install', 'back')
+    z.push('install')
+    if (canRepair) z.push('repair')
+    z.push('back')
     return z
   }
 
@@ -225,12 +248,13 @@
   // Datapack manager mod (Global Packs) status for the hint slot.
   let managerStatus = null
   function refreshManagerStatus() {
-    GetDatapackManagerStatus(profile.id, loader, profile.mcVersion ?? '')
+    GetDatapackManagerStatus(profile.id, loader, mcVersion)
       .then(s => { managerStatus = s })
       .catch(() => {})
   }
 
   onMount(async () => {
+    window.addEventListener('keydown', handleKey, true)
     // A dropdown left open on the main screen (stray activation during
     // the transition) would float above this screen: a synthetic
     // outside-click closes any of them.
@@ -249,20 +273,24 @@
     await doSearch()
     await tick()
     searchInputEl?.focus()
-    window.addEventListener('keydown', handleKey, true)
   })
 
   onDestroy(() => {
+    selectionRequest++
+    searchRequest++
+    clearTimeout(searchTimer)
     window.removeEventListener('keydown', handleKey, true)
     syncOsk(false)
   })
 
   async function doSearch(resetPage = false) {
     if (resetPage) page = 0
+    const revision = ++searchRequest
+    clearSelection()
     listFading = true
     const params = {
       query,
-      mcVersion: profile.mcVersion ?? '',
+      mcVersion,
       loader,
       sortBy,
       offset:    page * PAGE_SIZE,
@@ -280,13 +308,15 @@
         ).catch(err => { console.error('[mods] SearchMods error:', err); return { hits: [], total_hits: 0 } }),
         new Promise(r => setTimeout(r, 500)),
       ])
+      if (revision !== searchRequest) return
       console.log('[mods] raw res keys:', res ? Object.keys(res) : 'null', 'res:', res)
       console.log('[mods] results:', res?.hits?.length, 'total:', res?.total_hits)
       results   = res.hits       ?? []
       totalHits = res.total_hits ?? 0
-      prefetchBundles(results)
+      prefetchBuilds(results, revision)
       console.log('[mods] results set, length:', results.length, 'displayList will be:', results.length)
     } catch (err) {
+      if (revision !== searchRequest) return
       console.error('[mods] doSearch catch:', err)
       results   = []
       totalHits = 0
@@ -299,91 +329,97 @@
     searchTimer = setTimeout(() => doSearch(true), 400)
   }
 
-  let pendingModId        = null
-  let versionsCompatible  = true
+  function clearSelection() {
+    selectionRequest++
+    selectedMod = null
+    selectedVersionId = ''
+    modVersions = []
+    versionError = ''
+    versionReason = ''
+    versionLoading = false
+    installError = ''
+    repairResult = ''
+  }
 
-  async function selectMod(mod) {
-    if (selectedMod?.project_id === mod.project_id) return
-    installError  = ''
-    pendingModId  = mod.project_id
+  function toggleInstalled() {
+    filterInstalled = !filterInstalled
+    page = 0
+    clearSelection()
+  }
+
+  $: if (filterInstalled) prefetchBuilds(installedList.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE), searchRequest)
+
+  async function selectMod(mod, retry = false) {
+    if (!retry && selectedMod?.project_id === mod.project_id) return
+    clearSelection()
+    const revision = selectionRequest
+    selectedMod = mod
+    versionLoading = true
     try {
-      const effectiveType = mod.project_type === 'resourcepack'
-        ? 'resourcepack'
-        : mod.categories?.includes('datapack') ? 'datapack' : (mod.project_type ?? 'mod')
-      const versions = await GetModVersions(
-        mod.project_id,
-        profile.mcVersion ?? '',
-        effectiveType,
-        loader,
-      )
-      if (pendingModId !== mod.project_id) return
-      const mcVer = profile.mcVersion ?? ''
-      const compatible = mcVer === '' || versions.some(v => v.game_versions?.includes(mcVer))
-      selectedMod          = mod
-      modVersions          = versions
-      selectedVersionId    = versions.length > 0 ? versions[0].id : ''
-      versionsCompatible   = compatible
-    } catch (_) {
-      if (pendingModId !== mod.project_id) return
-      selectedMod          = mod
-      modVersions          = []
-      selectedVersionId    = ''
-      versionsCompatible   = true
+      const match = await getBuilds(mod)
+      if (revision !== selectionRequest) return
+      modVersions = match.versions ?? []
+      selectedVersionId = modVersions[0]?.id ?? ''
+      versionReason = match.reason ?? ''
+    } catch (err) {
+      if (revision === selectionRequest) versionError = String(err)
+    } finally {
+      if (revision === selectionRequest) versionLoading = false
     }
   }
+
+  $: selectedRecord = installedMods.find(m => m.project_id === selectedMod?.project_id)
+  $: selectedNeedsRepair = selectedRecord && !versionLoading && !versionError &&
+    !modVersions.some(v => v.id === selectedRecord.version_id)
+
+  $: canInstall = mcInstalled && selectedMod && !versionLoading && !installing && !repairing &&
+    modVersions.some(v => v.id === selectedVersionId)
 
   async function handleInstall() {
-    if (!mcInstalled || !selectedMod || !selectedVersionId || installing) return
-    const ver  = modVersions.find(v => v.id === selectedVersionId)
-    if (!ver) return
-    const file = ver.files.find(f => f.primary) ?? ver.files[0]
-    if (!file) return
-    installing   = true
+    if (!canInstall) return
+    installing = true
     installError = ''
     try {
-      const effectiveType = selectedMod.project_type === 'resourcepack'
-        ? 'resourcepack'
-        : selectedMod.categories?.includes('datapack') ? 'datapack' : (selectedMod.project_type ?? 'mod')
-      await InstallMod(
-        profile.id,
-        selectedMod.project_id,
-        selectedMod.title,
-        selectedMod.description ?? '',
-        effectiveType,
-        selectedMod.icon_url ?? '',
-        ver.id,
-        file.url,
-        file.filename,
-        loader,
-        profile.mcVersion ?? '',
-      )
+      const args = [profile.id, selectedMod.project_id, selectedVersionId, kindOf(selectedMod), loader, mcVersion, loaderVersion]
+      await saveModTarget(profile.id, loader, mcVersion, loaderVersion)
+      await InstallMod(...args)
       installedMods = await ListMods(profile.id)
       refreshManagerStatus()
-    } catch (err) {
-      installError = String(err)
-    }
-    installing = false
+    } catch (err) { installError = String(err) }
+    finally { installing = false }
   }
 
-  async function handleDelete(projectID, e) {
-    e?.stopPropagation()
+  async function handleDelete(projectID) {
+    if (installing || repairing) return
+    installing = true
     try {
       await DeleteMod(profile.id, projectID)
       installedMods = await ListMods(profile.id)
       refreshManagerStatus()
-      if (selectedMod?.project_id === projectID) {
-        selectedMod       = null
-        modVersions       = []
-        selectedVersionId = ''
-      }
-    } catch (err) {
-      installError = String(err)
-    }
+      if (selectedMod?.project_id === projectID) clearSelection()
+    } catch (err) { installError = String(err) }
+    finally { installing = false }
+  }
+
+  async function repairInstalled() {
+    if (installing || repairing) return
+    repairing = true
+    installError = ''
+    repairResult = ''
+    try {
+      await saveModTarget(profile.id, loader, mcVersion, loaderVersion)
+      const n = await RepairMods(profile.id, loader, mcVersion, loaderVersion)
+      installedMods = await ListMods(profile.id)
+      refreshManagerStatus()
+      repairResult = n ? `Repaired ${n} project${n === 1 ? '' : 's'}.` : 'All mod files and dependencies verified.'
+    } catch (err) { installError = String(err) }
+    finally { repairing = false }
   }
 
   async function goPrev() {
     if (page <= 0) return
     page--
+    clearSelection()
     if (!filterInstalled) await doSearch()
     listIdx = 0
   }
@@ -391,6 +427,7 @@
   async function goNext() {
     if (page + 1 >= totalPages) return
     page++
+    clearSelection()
     if (!filterInstalled) await doSearch()
     listIdx = 0
   }
@@ -564,6 +601,7 @@
     focusCol = 'left'
     listIdx  = Math.min(listIdx, displayList.length - 1)
     document.activeElement?.blur()
+    selectMod(displayList[listIdx])
     tick().then(() => scrollToItem(listIdx))
   }
 
@@ -578,19 +616,21 @@
       else if (zone === 'pager')       pagerEl?.focus()
       else if (zone === 'version')     versionSelRef?.focus()
       else if (zone === 'install')     installBtnEl?.focus()
+      else if (zone === 'repair') repairBtnEl?.focus()
       else if (zone === 'back')        backBtnEl?.focus()
     })
   }
 
   function activateZone(zone) {
-    if      (zone === 'f-installed')  { filterInstalled = !filterInstalled; page = 0 }
+    if      (zone === 'f-installed')  toggleInstalled()
     else if (zone === 'f-mods')       { filterMods      = !filterMods;      doSearch(true) }
     else if (zone === 'f-datapacks')  { filterDatapacks = !filterDatapacks; doSearch(true) }
     else if (zone === 'f-resourcepacks') { filterResourcepacks = !filterResourcepacks; doSearch(true) }
     else if (zone === 'sort')         sortSelRef?.openMenu()
     else if (zone === 'version')      versionSelRef?.openMenu()
     else if (zone === 'pager')        goNext()
-    else if (zone === 'install')      selectedMod && installedSet.has(selectedMod.project_id) ? handleDelete(selectedMod.project_id) : handleInstall()
+    else if (zone === 'install')      installBtnEl?.click()
+    else if (zone === 'repair')       repairBtnEl?.click()
     else if (zone === 'back')         onClose()
   }
 
@@ -603,19 +643,6 @@
 
   function initials(title) {
     return title.split(/\s+/).slice(0, 2).map(w => w[0]?.toUpperCase() ?? '').join('')
-  }
-
-  // Newest three release game versions of a search hit, newest rightmost.
-  // Snapshots and pre-releases are filtered out. Modrinth orders the list
-  // by when support was added, not by version, so sort numerically.
-  function recentVersions(mod) {
-    const releases = (mod.versions ?? []).filter(v => /^\d+\.\d+(\.\d+)?$/.test(v))
-    releases.sort((a, b) => {
-      const pa = a.split('.').map(Number)
-      const pb = b.split('.').map(Number)
-      return (pa[0] - pb[0]) || ((pa[1] ?? 0) - (pb[1] ?? 0)) || ((pa[2] ?? 0) - (pb[2] ?? 0))
-    })
-    return releases.slice(-3)
   }
 
   // 16-hue palette indexed by the version components with coprime
@@ -681,7 +708,7 @@
               <div class="mod-badges">
                 {#if mod.project_type === 'resourcepack'}
                   <span class="badge badge-rp">Resources</span>
-                {:else if mod.categories?.includes('datapack')}
+                {:else if kindOf(mod) === 'datapack'}
                   {#if mod.resource_packs?.length}
                     <span class="badge badge-dp badge-mix"><span class="badge-mix-text">Datapack + Resources</span></span>
                   {:else}
@@ -691,13 +718,11 @@
                   <span class="badge badge-mod">Mod</span>
                 {/if}
                 {#if installed}
-                  <span class="badge badge-ok">Installed</span>
+                  <span class="badge" class:badge-ok={!mod.checkInstalled} class:badge-repair={mod.checkInstalled}>{mod.checkInstalled ? 'Check build' : 'Installed'}</span>
                 {/if}
-                {#if recentVersions(mod).length > 0}
+                {#if mod.verifiedGame}
                   <span class="mod-vers">
-                    {#each recentVersions(mod) as v}
-                      <span class="ver-badge" style={verStyle(v)}>{v}</span>
-                    {/each}
+                    <span class="ver-badge" style={verStyle(mod.verifiedGame)}>{mod.verifiedGame}</span>
                   </span>
                 {/if}
               </div>
@@ -743,7 +768,7 @@
           class="toggle-row"
           class:zone-focused={focusZone === 'f-installed' && focusCol === 'right'}
           disabled={!mcInstalled}
-          on:click={() => { filterInstalled = !filterInstalled; page = 0 }}
+          on:click={toggleInstalled}
           on:focus={() => { focusCol = 'right'; focusZone = 'f-installed' }}
           tabindex="-1"
         >
@@ -841,9 +866,17 @@
       </div>
 
       <div class="hint-slot">
-        {#if !mcInstalled}
+        {#if versionError}
+          <div class="error-msg">Could not load versions. {versionError}</div>
+        {:else if repairResult}
+          <div class="mc-hint" role="status">{repairResult}</div>
+        {:else if selectedNeedsRepair}
+          <div class="mc-hint">Installed file {selectedRecord.filename} has no matching build for this profile. Open Installed and select Repair dependencies. {versionReason}</div>
+        {:else if versionReason}
+          <div class="mc-hint">{versionReason}</div>
+        {:else if !mcInstalled}
           <div class="mc-hint">Install Minecraft in this profile to add mods.</div>
-        {:else if selectedMod?.categories?.includes('datapack')}
+        {:else if selectedMod && kindOf(selectedMod) === 'datapack'}
           {#if managerStatus?.installed}
             <div class="mc-hint">Your datapacks are managed by {managerStatus.name}.</div>
           {:else if managerStatus?.available}
@@ -893,8 +926,8 @@
         class:install-btn={!(selectedMod && installedSet.has(selectedMod.project_id))}
         class:delete-btn={selectedMod && installedSet.has(selectedMod.project_id)}
         class:btn-focused={focusZone === 'install' && focusCol === 'right'}
-        disabled={!mcInstalled || !selectedMod || installing || (!installedSet.has(selectedMod?.project_id ?? '') && (!selectedVersionId || !versionsCompatible))}
-        on:click={() => selectedMod && installedSet.has(selectedMod.project_id) ? handleDelete(selectedMod.project_id) : handleInstall()}
+        disabled={!selectedMod || installing || repairing || (!installedSet.has(selectedMod?.project_id) && !versionError && !canInstall)}
+        on:click={() => installedSet.has(selectedMod?.project_id) ? handleDelete(selectedMod.project_id) : versionError ? selectMod(selectedMod, true) : handleInstall()}
         on:focus={() => { focusCol = 'right'; focusZone = 'install' }}
         tabindex="-1"
       >
@@ -902,12 +935,25 @@
           <span class="spinner" />Installing...
         {:else if selectedMod && installedSet.has(selectedMod.project_id)}
           <span class="btn-icon">{@html IconTrash}</span>Delete
-        {:else if selectedMod && !versionsCompatible}
-          <span class="btn-icon">{@html IconBan}</span>Not supported
+        {:else if versionLoading}
+          <span class="spinner" />Checking builds…
+        {:else if versionError}
+          Retry
+        {:else if versionReason}
+          <span class="btn-icon">{@html IconBan}</span>No compatible build
         {:else}
           <span class="btn-icon">{@html IconDownload}</span>Install
         {/if}
       </button>
+
+      {#if filterInstalled && installedMods.length}
+        <button class="action-btn back-btn" bind:this={repairBtnEl}
+          class:btn-focused={focusZone === 'repair' && focusCol === 'right'}
+          disabled={!mcInstalled || installing || repairing} on:click={repairInstalled}
+          on:focus={() => { focusCol = 'right'; focusZone = 'repair' }} tabindex="-1">
+          {repairing ? 'Repairing…' : 'Repair dependencies'}
+        </button>
+      {/if}
 
       <button
         bind:this={backBtnEl}
@@ -1136,6 +1182,7 @@
     -webkit-text-fill-color: transparent;
     color: transparent;
   }
+  .badge-repair { color: #ffd18b; background: rgba(224, 158, 53, 0.18); }
   .badge-ok  { color: var(--accent); background: rgba(30,143,255,0.15); }
 
   .del-btn {
@@ -1318,6 +1365,7 @@
   /* SteamOS-style notice: accent quote bar on a subtle accent tint.
      Font shrinks with the slot when vertical space runs out. */
   .mc-hint {
+    overflow-wrap: anywhere;
     padding: 0.44rem 0.78rem;
     font-size: clamp(0.5rem, 15cqh, 0.67rem);
     line-height: 1.5;

@@ -2,65 +2,28 @@ package modrinth
 
 import (
 	"encoding/json"
-	"net/http"
+
 	"os"
 	"path/filepath"
 	"slices"
 	"strings"
-
-	"deckanator/internal/config"
-	"deckanator/internal/errs"
 )
 
 // The game-dir folder Global Packs force-loads resource packs from.
 const managerResourcesDir = "global_packs/required_resources"
 
 func resourcepacksDir(profileID string) string {
-	return filepath.Join(config.GameDir(), "profiles", profileID, "resourcepacks")
+	return filepath.Join(profileDir(profileID), "resourcepacks")
 }
 
 func optionsPath(profileID string) string {
-	return filepath.Join(config.GameDir(), "profiles", profileID, "options.txt")
-}
-
-// installBundledResourcePacks downloads the required-resource-pack
-// files attached to a datapack version (custom textures/models) into
-// the profile's resourcepacks folder. Best effort: the datapack itself
-// works without them, just with fallback visuals.
-func installBundledResourcePacks(profileID, versionID string) []string {
-	ver, err := fetchVersionByID(versionID)
-	if err != nil {
-		return nil
-	}
-	var names []string
-	for _, f := range ver.Files {
-		if f.FileType != "required-resource-pack" {
-			continue
-		}
-		if err := downloadToFile(resourcepacksDir(profileID), f.Filename, f.URL); err == nil {
-			names = append(names, f.Filename)
-		}
-	}
-	return names
-}
-
-func fetchVersionByID(versionID string) (_ Version, e error) {
-	resp, err := http.Get(apiBase + "/version/" + versionID)
-	if err != nil {
-		return Version{}, err
-	}
-	defer errs.Close(&e, resp.Body)
-	var ver Version
-	if err := json.NewDecoder(resp.Body).Decode(&ver); err != nil {
-		return Version{}, err
-	}
-	return ver, nil
+	return filepath.Join(profileDir(profileID), "options.txt")
 }
 
 // trackedResourcePacks returns every resource pack file the launcher
 // manages: standalone resourcepack projects and datapack bundles.
 func trackedResourcePacks(profileID string) []string {
-	mods, err := List(profileID)
+	mods, err := readInstalled(profileID)
 	if err != nil {
 		return nil
 	}
@@ -78,7 +41,7 @@ func trackedResourcePacks(profileID string) []string {
 // launcher may have put it.
 func removeResourcePack(profileID, filename string) {
 	_ = os.Remove(filepath.Join(resourcepacksDir(profileID), filename))
-	_ = os.Remove(filepath.Join(config.GameDir(), "profiles", profileID, managerResourcesDir, filename))
+	_ = os.Remove(filepath.Join(profileDir(profileID), managerResourcesDir, filename))
 	disableResourcePackInOptions(profileID, filename)
 }
 

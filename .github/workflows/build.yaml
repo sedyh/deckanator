@@ -38,7 +38,7 @@ jobs:
       - name: Test launcher and update lifecycle
         run: go test -race -tags gtk3 ./...
 
-      - name: Test reopening the update panel
+      - name: Test launcher UI
         working-directory: frontend
         run: |
           npx playwright install --with-deps chromium --only-shell
