@@ -153,7 +153,9 @@ jobs:
           path: dist/
 
       - name: Install flatpak tools
-        run: sudo apt-get install -y flatpak flatpak-builder elfutils
+        run: |
+          sudo apt-get -o Acquire::Retries=3 update
+          sudo apt-get -o Acquire::Retries=3 install -y flatpak flatpak-builder elfutils imagemagick
 
       - name: Cache Flatpak runtime
         uses: actions/cache@v4
@@ -168,7 +170,6 @@ jobs:
 
       - name: Prepare sources
         run: |
-          sudo apt-get install -y imagemagick
           cp dist/Deckanator build/flatpak/Deckanator
           convert build/appicon.png -resize 512x512 build/flatpak/icon.png
 
