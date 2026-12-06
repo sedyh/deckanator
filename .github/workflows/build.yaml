@@ -143,6 +143,8 @@ jobs:
     name: Flatpak (Linux)
     runs-on: ubuntu-22.04
     needs: [build-linux]
+    env:
+      APP_ID: io.github.sedyh.Deckanator
     steps:
       - uses: actions/checkout@v7
 
@@ -184,23 +186,32 @@ jobs:
           find flatpak-builddir/files -name 'libmanette*' -printf '%p %s bytes\n' || true
           flatpak build-bundle flatpak-repo deckanator.flatpak io.github.sedyh.Deckanator
 
-      - name: Verify upgrades from the Wails 2 Flatpak and an SSH dev build
-        env:
-          APP_ID: io.github.sedyh.Deckanator
+      - name: Verify upgrade from the Wails 2 Flatpak
         run: |
           curl -fsSL --retry 3 https://github.com/sedyh/deckanator/releases/download/v0.4.84/deckanator.flatpak -o "$RUNNER_TEMP/deckanator-v2.flatpak"
           flatpak install --user --noninteractive --no-related --or-update "$RUNNER_TEMP/deckanator-v2.flatpak"
+          flatpak info --user --show-commit "$APP_ID" > "$RUNNER_TEMP/wails2-commit"
           dbus-run-session -- flatpak run --command=flatpak-spawn "$APP_ID" --host flatpak install --user --noninteractive --no-related --or-update "$PWD/deckanator.flatpak"
           test "$(flatpak info --user --show-runtime "$APP_ID")" = org.gnome.Platform/x86_64/50
-          launcher="$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
-          cmp dist/Deckanator "$launcher"
+          cmp dist/Deckanator "$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
+
+      - name: Verify return from an SSH development build
+        run: |
           # deck:deploy replaces the binary and leaves the installed commit in place.
+          launcher="$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
           rm "$launcher"
           cp /bin/true "$launcher"
           CGO_ENABLED=0 go test -c -o "$PWD/test-flatpak-update" ./internal/update
           dbus-run-session -- flatpak run --command="$PWD/test-flatpak-update" --env=DECKANATOR_TEST_BUNDLE="$PWD/deckanator.flatpak" "$APP_ID" -test.run '^TestReinstallDevelopmentFlatpak$' -test.v
           cmp dist/Deckanator "$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
-          flatpak uninstall --user --noninteractive "$APP_ID"
+
+      - name: Verify the next bundle can be installed
+        run: |
+          dbus-run-session -- flatpak run --command=flatpak-spawn "$APP_ID" --host flatpak install --user --noninteractive --no-related --or-update "$RUNNER_TEMP/deckanator-v2.flatpak"
+          test "$(flatpak info --user --show-commit "$APP_ID")" = "$(cat "$RUNNER_TEMP/wails2-commit")"
+
+      - name: Uninstall the test app
+        run: flatpak uninstall --user --noninteractive "$APP_ID"
 
       - name: Upload artifact
         uses: actions/upload-artifact@v7

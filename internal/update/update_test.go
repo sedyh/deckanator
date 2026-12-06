@@ -47,15 +47,21 @@ func TestReleaseForBuild(t *testing.T) {
 func TestFlatpakInstallMode(t *testing.T) {
 	t.Setenv("FLATPAK_ID", "io.github.sedyh.Deckanator")
 	const path = "/home/deck/update/deckanator.flatpak"
-	for _, tt := range []struct{ current, mode string }{
-		{"dev-5c0d2d1", "--reinstall"},
-		{"5c0d2d1", "--reinstall"},
-		{"dev", "--reinstall"},
-		{"v0.4.84", "--or-update"},
-		{"v0.4.85-rc.4", "--or-update"},
+	for _, tt := range []struct {
+		current string
+		dev     bool
+	}{
+		{"dev-5c0d2d1", true},
+		{"5c0d2d1", true},
+		{"dev", true},
+		{"v0.4.84", false},
+		{"v0.4.85-rc.4", false},
 	} {
 		args := installCommand(tt.current, path).Args
-		want := []string{"flatpak-spawn", "--host", "--env=LC_ALL=C", "flatpak", "install", "--user", "--noninteractive", "--no-related", tt.mode, path}
+		want := []string{"flatpak-spawn", "--host", "flatpak", "install", "--user", "--noninteractive", "--no-related", "--or-update", path}
+		if tt.dev {
+			want = []string{"flatpak-spawn", "--host", "sh", "-c", installDevScript, "deckanator-update", appID, path}
+		}
 		if !slices.Equal(args, want) {
 			t.Errorf("%s: got %q, want %q", tt.current, args, want)
 		}

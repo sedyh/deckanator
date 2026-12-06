@@ -5,6 +5,7 @@
 package update
 
 import (
+	_ "embed"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -28,6 +29,9 @@ const (
 
 // Local builds use "dev", a Git hash, or "dev-<hash>" from deck:deploy.
 var developmentBuild = regexp.MustCompile(`^(dev|(dev-)?[[:xdigit:]]{4,64})$`)
+
+//go:embed install-dev.sh
+var installDevScript string
 
 // Info describes the update state shown in the settings panel.
 type Info struct {
@@ -234,11 +238,6 @@ func Install(current, tag string, progress func(stage string, current, total int
 
 func installBundle(current, path string) error {
 	out, err := installCommand(current, path).CombinedOutput()
-	if err != nil && developmentBuild.MatchString(current) && strings.Contains(string(out), appID+" already installed") {
-		// Older Flatpak versions reject a bundle of the deployed commit even
-		// with --reinstall. They can still redeploy it from its local origin.
-		return reinstallCachedBundle()
-	}
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 300 {
@@ -250,46 +249,14 @@ func installBundle(current, path string) error {
 }
 
 func installCommand(current, path string) *exec.Cmd {
-	mode := "--or-update"
+	args := []string{"flatpak", "install", "--user", "--noninteractive", "--no-related", "--or-update", path}
 	if developmentBuild.MatchString(current) {
-		// deck:deploy can replace the binary inside this exact Flatpak commit.
-		mode = "--reinstall"
+		args = []string{"sh", "-c", installDevScript, "deckanator-update", appID, path}
 	}
-	return flatpakCommand("install", "--user", "--noninteractive", "--no-related", mode, path)
-}
-
-func flatpakCommand(args ...string) *exec.Cmd {
-	// Use a consistent language for CLI diagnostics on every host.
 	if os.Getenv("FLATPAK_ID") != "" {
-		return exec.Command("flatpak-spawn", append([]string{"--host", "--env=LC_ALL=C", "flatpak"}, args...)...)
+		return exec.Command("flatpak-spawn", append([]string{"--host"}, args...)...)
 	}
-	cmd := exec.Command("flatpak", args...)
-	cmd.Env = append(cmd.Environ(), "LC_ALL=C")
-	return cmd
-}
-
-func reinstallCachedBundle() error {
-	info, err := flatpakCommand("info", "--user", "--show-ref", "--show-origin", "--show-commit", appID).Output()
-	if err != nil {
-		return fmt.Errorf("read installed Flatpak: %w", err)
-	}
-	fields := strings.Fields(string(info))
-	if len(fields) != 3 {
-		return fmt.Errorf("unexpected installed Flatpak info: %q", info)
-	}
-	ref, origin, commit := fields[0], fields[1], fields[2]
-	out, err := flatpakCommand("install", "--user", "--noninteractive", "--no-related", "--no-pull", "--reinstall", origin, ref).CombinedOutput()
-	if err != nil {
-		return fmt.Errorf("redeploy cached Flatpak: %w: %s", err, strings.TrimSpace(string(out)))
-	}
-	deployed, err := flatpakCommand("info", "--user", "--show-commit", ref).Output()
-	if err != nil {
-		return fmt.Errorf("read redeployed Flatpak: %w", err)
-	}
-	if got := strings.TrimSpace(string(deployed)); got != commit {
-		return fmt.Errorf("expected Flatpak commit %s after reinstall, got %s", commit, got)
-	}
-	return nil
+	return exec.Command(args[0], args[1:]...)
 }
 
 func download(url, path string, progress func(stage string, current, total int)) error {
