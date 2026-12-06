@@ -10,16 +10,16 @@ jobs:
     name: Linux (Steam Deck)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -45,7 +45,7 @@ jobs:
           npm test
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deckanator-linux-amd64
           path: build/bin/Deckanator
@@ -54,16 +54,16 @@ jobs:
     name: macOS
     runs-on: macos-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -88,7 +88,7 @@ jobs:
             build/bin/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deckanator-macos
           path: deckanator-macos.dmg
@@ -97,16 +97,16 @@ jobs:
     name: Windows
     runs-on: windows-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
 
-      - uses: actions/setup-node@v4
+      - uses: actions/setup-node@v7
         with:
-          node-version: '20'
+          node-version: '24'
           cache: 'npm'
           cache-dependency-path: frontend/package-lock.json
 
@@ -114,7 +114,7 @@ jobs:
         run: go tool task build:windows:exe "VERSION=$env:GITHUB_REF_NAME"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deckanator-windows
           path: build/bin/Deckanator.exe
@@ -123,9 +123,9 @@ jobs:
     name: Installer (Linux)
     runs-on: ubuntu-22.04
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
           cache: true
@@ -134,7 +134,7 @@ jobs:
         run: GOOS=linux GOARCH=amd64 go build -o deckanator-installer-linux-amd64 ./cmd/installer/
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deckanator-installer-linux-amd64
           path: deckanator-installer-linux-amd64
@@ -144,10 +144,14 @@ jobs:
     runs-on: ubuntu-22.04
     needs: [build-linux]
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
+
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
 
       - name: Download Linux binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-linux-amd64
           path: dist/
@@ -158,7 +162,7 @@ jobs:
           sudo apt-get -o Acquire::Retries=3 install -y flatpak flatpak-builder elfutils imagemagick
 
       - name: Cache Flatpak runtime
-        uses: actions/cache@v4
+        uses: actions/cache@v6
         with:
           path: ~/.local/share/flatpak
           key: flatpak-gnome-50
@@ -193,12 +197,13 @@ jobs:
           # deck:deploy replaces the binary and leaves the installed commit in place.
           rm "$launcher"
           cp /bin/true "$launcher"
-          dbus-run-session -- flatpak run --command=flatpak-spawn "$APP_ID" --host flatpak install --user --noninteractive --no-related --reinstall "$PWD/deckanator.flatpak"
+          CGO_ENABLED=0 go test -c -o "$PWD/test-flatpak-update" ./internal/update
+          dbus-run-session -- flatpak run --command="$PWD/test-flatpak-update" --env=DECKANATOR_TEST_BUNDLE="$PWD/deckanator.flatpak" "$APP_ID" -test.run '^TestReinstallDevelopmentFlatpak$' -test.v
           cmp dist/Deckanator "$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
           flatpak uninstall --user --noninteractive "$APP_ID"
 
       - name: Upload artifact
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v7
         with:
           name: deckanator-flatpak
           path: deckanator.flatpak
@@ -211,34 +216,34 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
 
       - name: Download Linux binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-linux-amd64
           path: dist/
 
       - name: Download macOS app
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-macos
           path: dist/
 
       - name: Download installer
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-installer-linux-amd64
           path: dist/
 
       - name: Download Windows binary
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-windows
           path: dist/
 
       - name: Download Flatpak
-        uses: actions/download-artifact@v4
+        uses: actions/download-artifact@v8
         with:
           name: deckanator-flatpak
           path: dist/
@@ -247,7 +252,7 @@ jobs:
         run: mv dist/Deckanator dist/deckanator-linux-amd64
 
       - name: Create release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           # Tags with a suffix (v0.5.0-rc.1) land on the beta channel.
           prerelease: ${{ contains(github.ref_name, '-') }}

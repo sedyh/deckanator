@@ -1,6 +1,7 @@
 package update
 
 import (
+	"os"
 	"slices"
 	"testing"
 )
@@ -54,9 +55,20 @@ func TestFlatpakInstallMode(t *testing.T) {
 		{"v0.4.85-rc.4", "--or-update"},
 	} {
 		args := installCommand(tt.current, path).Args
-		want := []string{"flatpak-spawn", "--host", "flatpak", "install", "--user", "--noninteractive", "--no-related", tt.mode, path}
+		want := []string{"flatpak-spawn", "--host", "--env=LC_ALL=C", "flatpak", "install", "--user", "--noninteractive", "--no-related", tt.mode, path}
 		if !slices.Equal(args, want) {
 			t.Errorf("%s: got %q, want %q", tt.current, args, want)
 		}
+	}
+}
+
+// The Flatpak CI job runs this inside a deployment with an SSH-style binary swap.
+func TestReinstallDevelopmentFlatpak(t *testing.T) {
+	bundle := os.Getenv("DECKANATOR_TEST_BUNDLE")
+	if bundle == "" {
+		t.Skip("requires a Flatpak fixture")
+	}
+	if err := installBundle("dev-5c0d2d1", bundle); err != nil {
+		t.Fatal(err)
 	}
 }

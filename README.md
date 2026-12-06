@@ -56,6 +56,14 @@ Development Flatpaks (including SSH builds) offer the newest version on the
 selected channel. For older development builds that always show **Up to date**,
 download the channel's `deckanator.flatpak` and run
 `flatpak install --user --reinstall ./deckanator.flatpak` in the download directory.
+If Flatpak reports that this version is already installed while the launcher
+still shows a dev build, restore the cached copy of the installed release.
+
+```bash
+ref=$(flatpak info --user --show-ref io.github.sedyh.Deckanator) &&
+origin=$(flatpak info --user --show-origin "$ref") &&
+flatpak install --user --no-related --no-pull --reinstall "$origin" "$ref"
+```
 
 You can also re-run the install command. It preserves existing Steam artwork.
 
