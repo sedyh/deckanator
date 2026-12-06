@@ -12,6 +12,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"runtime"
 	"strconv"
 	"strings"
@@ -23,6 +24,9 @@ const (
 	repo      = "sedyh/deckanator"
 	assetName = "deckanator.flatpak"
 )
+
+// Local builds use "dev", a Git hash, or "dev-<hash>" from deck:deploy.
+var developmentBuild = regexp.MustCompile(`^(dev|(dev-)?[[:xdigit:]]{4,64})$`)
 
 // Info describes the update state shown in the settings panel.
 type Info struct {
@@ -92,8 +96,6 @@ type version struct {
 }
 
 // parseTag turns "v0.4.68" or "v0.5.0-rc.1" into a comparable version.
-// Non-release builds (short hashes, "dev") don't parse and never see
-// updates.
 func parseTag(tag string) (version, bool) {
 	s := strings.TrimPrefix(strings.TrimSpace(tag), "v")
 	core, suffix, hasSuffix := strings.Cut(s, "-")
@@ -148,30 +150,11 @@ func less(a, b version) bool {
 	return a.pre < b.pre
 }
 
-func newer(current, latest string) bool {
-	c, okC := parseTag(current)
-	l, okL := parseTag(latest)
-	if !okC || !okL {
-		return false
-	}
-	return less(c, l)
-}
-
-// Check compares the running version against the newest release the
-// selected update channel offers: the stable channel skips release
-// candidates, the beta channel includes them.
-func Check(current string) (Info, error) {
-	info := Info{Supported: supported()}
-	rels, err := fetchReleases()
-	if err != nil {
-		return info, err
-	}
-	beta := settings.Load().UpdateChannel == "beta"
-
+func releaseForBuild(current, channel string, rels []release) (string, bool) {
 	var bestTag string
 	var best version
 	for _, r := range rels {
-		if r.Prerelease && !beta {
+		if r.Prerelease && channel != "beta" {
 			continue
 		}
 		v, ok := parseTag(r.TagName)
@@ -184,18 +167,33 @@ func Check(current string) (Info, error) {
 		}
 	}
 	if bestTag == "" {
+		return "", false
+	}
+	running, tagged := parseTag(current)
+	return bestTag, developmentBuild.MatchString(current) || (tagged && less(running, best))
+}
+
+// Check offers a development Flatpak the newest release on its channel.
+// Tagged builds only receive newer versions.
+func Check(current string) (Info, error) {
+	info := Info{Supported: supported()}
+	rels, err := fetchReleases()
+	if err != nil {
+		return info, err
+	}
+	tag, offer := releaseForBuild(current, settings.Load().UpdateChannel, rels)
+	if tag == "" {
 		return info, fmt.Errorf("no releases found")
 	}
-	info.Version = bestTag
-	info.Available = info.Supported && newer(current, bestTag)
+	info.Version, info.Available = tag, info.Supported && offer
 	return info, nil
 }
 
 // Install downloads the release bundle and installs it over the current
 // app. The bundle lands under the real home dir (shared with the host),
 // so the host flatpak reached via flatpak-spawn can read it.
-func Install(version string, progress func(stage string, current, total int)) error {
-	rel, err := fetchRelease(version)
+func Install(current, tag string, progress func(stage string, current, total int)) error {
+	rel, err := fetchRelease(tag)
 	if err != nil {
 		return err
 	}
@@ -230,14 +228,7 @@ func Install(version string, progress func(stage string, current, total int)) er
 	}
 
 	progress("Installing...", 0, 0)
-	args := []string{"install", "--user", "--noninteractive", "--no-related", "--or-update", path}
-	var cmd *exec.Cmd
-	if os.Getenv("FLATPAK_ID") != "" {
-		cmd = exec.Command("flatpak-spawn", append([]string{"--host", "flatpak"}, args...)...)
-	} else {
-		cmd = exec.Command("flatpak", args...)
-	}
-	out, err := cmd.CombinedOutput()
+	out, err := installCommand(current, path).CombinedOutput()
 	if err != nil {
 		msg := strings.TrimSpace(string(out))
 		if len(msg) > 300 {
@@ -246,6 +237,19 @@ func Install(version string, progress func(stage string, current, total int)) er
 		return fmt.Errorf("flatpak install: %w: %s", err, msg)
 	}
 	return nil
+}
+
+func installCommand(current, path string) *exec.Cmd {
+	mode := "--or-update"
+	if developmentBuild.MatchString(current) {
+		// deck:deploy can replace the binary inside this exact Flatpak commit.
+		mode = "--reinstall"
+	}
+	args := []string{"install", "--user", "--noninteractive", "--no-related", mode, path}
+	if os.Getenv("FLATPAK_ID") != "" {
+		return exec.Command("flatpak-spawn", append([]string{"--host", "flatpak"}, args...)...)
+	}
+	return exec.Command("flatpak", args...)
 }
 
 func download(url, path string, progress func(stage string, current, total int)) error {

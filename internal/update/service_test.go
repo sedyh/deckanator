@@ -8,14 +8,18 @@ import (
 
 func TestInstallSurvivesReopeningSettings(t *testing.T) {
 	const tag = "v1.2.0"
-	s := NewService("v1.1.0", func(State) {})
+	const running = "dev-5c0d2d1"
+	s := NewService(running, func(State) {})
 	s.check = func(string) (Info, error) {
 		return Info{Supported: true, Available: true, Version: tag}, nil
 	}
 	var installs atomic.Int32
 	progressed := make(chan struct{})
 	release := make(chan struct{})
-	s.install = func(_ string, progress func(string, int, int)) error {
+	s.install = func(current, target string, progress func(string, int, int)) error {
+		if current != running || target != tag {
+			return errors.New("wrong running build or target release")
+		}
 		if installs.Add(1) != 1 {
 			return errors.New("duplicate install")
 		}
@@ -76,12 +80,12 @@ func TestLatestCheckWinsAndFailedInstallCanRetry(t *testing.T) {
 		t.Fatalf("late result replaced the new channel: %+v", got)
 	}
 
-	s.install = func(string, func(string, int, int)) error { return errors.New("offline") }
+	s.install = func(string, string, func(string, int, int)) error { return errors.New("offline") }
 	if got := s.Install(newerCheck.Version); got.Status != failed || got.Error != "offline" {
 		t.Fatalf("failed install: %+v", got)
 	}
 	offer := s.Check()
-	s.install = func(string, func(string, int, int)) error { return nil }
+	s.install = func(string, string, func(string, int, int)) error { return nil }
 	if got := s.Install(offer.Version); got.Status != done || got.Error != "" {
 		t.Fatalf("retry failed: %+v", got)
 	}

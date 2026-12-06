@@ -52,6 +52,10 @@ Settings during the download and reopen it to see progress. When installation
 finishes, select **Restart to finish** and launch Deckanator again from Steam.
 The stable channel offers published releases. The beta channel also offers
 release candidates. Both download the Flatpak bundle from GitHub Releases.
+Development Flatpaks (including SSH builds) offer the newest version on the
+selected channel. For older development builds that always show **Up to date**,
+download the channel's `deckanator.flatpak` and run
+`flatpak install --user --reinstall ./deckanator.flatpak` in the download directory.
 
 You can also re-run the install command. It preserves existing Steam artwork.
 

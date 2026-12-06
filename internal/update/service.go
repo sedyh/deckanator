@@ -33,7 +33,7 @@ type UpdateService struct {
 	version string
 	emit    func(State)
 	check   func(string) (Info, error)
-	install func(string, func(string, int, int)) error
+	install func(current, tag string, progress func(string, int, int)) error
 }
 
 // NewService publishes changes for the running version through emit.
@@ -108,7 +108,7 @@ func (s *UpdateService) Install(version string) State {
 		return current
 	}
 
-	err := s.install(version, func(stage string, current, total int) {
+	err := s.install(s.version, version, func(stage string, current, total int) {
 		s.change(func(state *State) bool {
 			state.Stage, state.Current, state.Total = stage, current, total
 			return true

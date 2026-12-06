@@ -180,7 +180,7 @@ jobs:
           find flatpak-builddir/files -name 'libmanette*' -printf '%p %s bytes\n' || true
           flatpak build-bundle flatpak-repo deckanator.flatpak io.github.sedyh.Deckanator
 
-      - name: Verify upgrade from the published Wails 2 Flatpak
+      - name: Verify upgrades from the Wails 2 Flatpak and an SSH dev build
         env:
           APP_ID: io.github.sedyh.Deckanator
         run: |
@@ -188,6 +188,12 @@ jobs:
           flatpak install --user --noninteractive --no-related --or-update "$RUNNER_TEMP/deckanator-v2.flatpak"
           dbus-run-session -- flatpak run --command=flatpak-spawn "$APP_ID" --host flatpak install --user --noninteractive --no-related --or-update "$PWD/deckanator.flatpak"
           test "$(flatpak info --user --show-runtime "$APP_ID")" = org.gnome.Platform/x86_64/50
+          launcher="$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
+          cmp dist/Deckanator "$launcher"
+          # deck:deploy replaces the binary and leaves the installed commit in place.
+          rm "$launcher"
+          cp /bin/true "$launcher"
+          dbus-run-session -- flatpak run --command=flatpak-spawn "$APP_ID" --host flatpak install --user --noninteractive --no-related --reinstall "$PWD/deckanator.flatpak"
           cmp dist/Deckanator "$(flatpak info --user --show-location "$APP_ID")/files/bin/Deckanator"
           flatpak uninstall --user --noninteractive "$APP_ID"
 

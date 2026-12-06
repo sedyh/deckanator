@@ -24,7 +24,7 @@ type Settings struct {
 	// Fullscreen starts the game with --fullscreen.
 	Fullscreen bool `json:"fullscreen"`
 	// UpdateChannel selects which releases the updater offers: ""
-	// (stable only) or "rc" (release candidates included).
+	// (stable only) or "beta" (release candidates included).
 	UpdateChannel string `json:"updateChannel"`
 }
 
