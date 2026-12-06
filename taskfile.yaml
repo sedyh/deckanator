@@ -1,19 +1,61 @@
 version: '3'
 
 vars:
+  # The CLI also links WebKitGTK on Linux, including when generating bindings.
+  WAILS3: go run -tags gtk3 github.com/wailsapp/wails/v3/cmd/wails3
   # Build identifier: short commit hash, falling back to the nearest tag,
   # then "dev". CI release builds inject the tag name instead.
   VERSION:
     sh: git rev-parse --short HEAD 2>/dev/null || git describe --tags 2>/dev/null || echo dev
 
+env:
+  DECKANATOR_BUILD_VERSION: '{{.VERSION}}'
+
 tasks:
-  build:mac:
-    desc: Build for macOS
-    env:
-      MACOSX_DEPLOYMENT_TARGET: '10.13'
-      CGO_LDFLAGS: '-framework CoreFoundation -framework AppKit -framework UniformTypeIdentifiers'
+  bindings:
+    desc: Generate the JavaScript bindings for the launcher service
     cmds:
-      - wails build -platform darwin/amd64 -ldflags "-X main.version={{.VERSION}}"
+      - '{{.WAILS3}} generate bindings -i -f "-tags gtk3"'
+
+  frontend:install:
+    internal: true
+    dir: frontend
+    sources: [package.json, package-lock.json]
+    generates: [node_modules/.package-lock.json]
+    cmds:
+      - npm ci --no-audit --no-fund
+
+  frontend:
+    desc: Build the embedded frontend
+    run: once
+    deps: [bindings, 'frontend:install']
+    cmds:
+      - npm --prefix frontend run build
+
+  common:dev:frontend:
+    cmds:
+      - npm --prefix frontend run dev -- --port {{.WAILS_VITE_PORT | default 9245}} --strictPort
+
+  build:
+    desc: Build for the current platform
+    vars:
+      TARGET_OS: '{{.GOOS | default OS}}'
+    cmds:
+      - task: 'build:{{if eq .TARGET_OS "darwin"}}mac{{else if eq .TARGET_OS "windows"}}windows:exe{{else}}{{.TARGET_OS}}{{end}}'
+
+  build:mac:
+    desc: Build the macOS app bundle (amd64)
+    deps: [frontend]
+    vars:
+      CONTENTS: build/bin/Deckanator.app/Contents
+    env:
+      MACOSX_DEPLOYMENT_TARGET: '12.0'
+    cmds:
+      - mkdir -p "{{.CONTENTS}}/MacOS" "{{.CONTENTS}}/Resources"
+      - '{{.WAILS3}} generate icons -input build/appicon.png -macfilename "{{.CONTENTS}}/Resources/iconfile.icns" -windowsfilename='
+      - cp build/darwin/Info.plist "{{.CONTENTS}}/Info.plist"
+      - GOOS=darwin GOARCH=amd64 CGO_ENABLED=1 go build -tags production -trimpath -ldflags "-s -w -extldflags=-mmacosx-version-min=12.0 -X main.version=$DECKANATOR_BUILD_VERSION" -o "{{.CONTENTS}}/MacOS/Deckanator" .
+      - codesign --force --sign - build/bin/Deckanator.app
 
   run:mac:
     desc: Rebuild and relaunch the macOS app
@@ -24,13 +66,24 @@ tasks:
 
   build:linux:
     desc: Build for Linux / Steam Deck (amd64)
+    deps: [frontend]
     cmds:
-      - wails build -platform linux/amd64 -ldflags "-X main.version={{.VERSION}}"
+      # Use the same GTK 3 / WebKitGTK 4.1 stack as the existing Flatpak.
+      - GOOS=linux GOARCH=amd64 CGO_ENABLED=1 go build -tags production,gtk3 -trimpath -ldflags "-s -w -X main.version=$DECKANATOR_BUILD_VERSION" -o build/bin/Deckanator .
+
+  build:windows:exe:
+    desc: Build the Windows executable (amd64)
+    deps: [frontend]
+    cmds:
+      - '{{.WAILS3}} generate syso -arch amd64 -icon build/windows/icon.ico -manifest build/windows/wails.exe.manifest -info build/windows/info.json -out rsrc_windows_amd64.syso'
+      - GOOS=windows GOARCH=amd64 CGO_ENABLED=0 go build -tags production -trimpath -ldflags "-s -w -H windowsgui -X main.version=$DECKANATOR_BUILD_VERSION" -o build/bin/Deckanator.exe .
 
   build:windows:
-    desc: Build for Windows (amd64)
+    desc: Build for Windows (amd64) with the NSIS installer
+    deps: ['build:windows:exe']
     cmds:
-      - wails build -platform windows/amd64 -nsis -ldflags "-X main.version={{.VERSION}}"
+      - '{{.WAILS3}} generate webview2bootstrapper -dir build/windows/installer/tmp'
+      - makensis "-DARG_WAILS_AMD64_BINARY={{.ROOT_DIR}}/build/bin/Deckanator.exe" build/windows/installer/project.nsi
 
   build:all:
     desc: Build for all platforms
@@ -42,7 +95,7 @@ tasks:
   lint:
     desc: Run golangci-lint
     cmds:
-      - go tool golangci-lint run
+      - go tool golangci-lint run --build-tags gtk3
 
   clean:
     desc: Remove build artifacts

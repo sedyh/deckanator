@@ -3,6 +3,8 @@
 // and launch.
 package minecraft
 
+import "deckanator/internal/download"
+
 // VersionEntry is the short-form version record from Mojang's manifest.
 type VersionEntry struct {
 	ID   string `json:"id"`
@@ -22,15 +24,15 @@ type VersionManifest struct {
 // VersionDetails is the per-version JSON downloaded from
 // VersionEntry.URL.
 type VersionDetails struct {
-	ID                 string              `json:"id"`
-	MainClass          string              `json:"mainClass"`
-	Arguments          *Arguments          `json:"arguments,omitempty"`
-	MinecraftArguments string              `json:"minecraftArguments,omitempty"`
-	AssetIndex         AssetIndexRef       `json:"assetIndex"`
-	Assets             string              `json:"assets"`
-	Downloads          map[string]Download `json:"downloads"`
-	Libraries          []Library           `json:"libraries"`
-	JavaVersion        *JavaVersion        `json:"javaVersion,omitempty"`
+	ID                 string                       `json:"id"`
+	MainClass          string                       `json:"mainClass"`
+	Arguments          *Arguments                   `json:"arguments,omitempty"`
+	MinecraftArguments string                       `json:"minecraftArguments,omitempty"`
+	AssetIndex         AssetIndexRef                `json:"assetIndex"`
+	Assets             string                       `json:"assets"`
+	Downloads          map[string]download.Artifact `json:"downloads"`
+	Libraries          []Library                    `json:"libraries"`
+	JavaVersion        *JavaVersion                 `json:"javaVersion,omitempty"`
 }
 
 // Arguments is the "arguments" block of a modern version manifest.
@@ -47,15 +49,8 @@ type JavaVersion struct {
 
 // AssetIndexRef points at the assets index JSON for a version.
 type AssetIndexRef struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
-}
-
-// Download is a single download entry in a Mojang manifest.
-type Download struct {
-	SHA1 string `json:"sha1"`
-	Size int    `json:"size"`
-	URL  string `json:"url"`
+	ID string `json:"id"`
+	download.Artifact
 }
 
 // Library describes a classpath or native library dependency.
@@ -64,7 +59,7 @@ type Library struct {
 	Downloads *LibraryDownloads `json:"downloads,omitempty"`
 	Rules     []Rule            `json:"rules,omitempty"`
 	Natives   map[string]string `json:"natives,omitempty"`
-	URL       string            `json:"url,omitempty"`
+	download.Artifact
 }
 
 // LibraryDownloads groups classpath and native artefacts.
@@ -76,9 +71,7 @@ type LibraryDownloads struct {
 // LibraryFile is a single downloadable artefact.
 type LibraryFile struct {
 	Path string `json:"path"`
-	SHA1 string `json:"sha1"`
-	Size int    `json:"size"`
-	URL  string `json:"url"`
+	download.Artifact
 }
 
 // Rule is one entry of the rules array governing library inclusion and
@@ -102,7 +95,7 @@ type AssetIndex struct {
 // AssetObject identifies a single asset blob by hash and size.
 type AssetObject struct {
 	Hash string `json:"hash"`
-	Size int    `json:"size"`
+	Size int64  `json:"size"`
 }
 
 // FabricLoaderVersion is a single Fabric loader version.

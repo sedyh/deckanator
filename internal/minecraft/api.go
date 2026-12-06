@@ -1,6 +1,7 @@
 package minecraft
 
 import (
+	"context"
 	"fmt"
 	"sort"
 	"strconv"
@@ -47,7 +48,7 @@ func IsFabricLike(loader string) bool {
 // FetchVanillaVersions returns only "release" versions from Mojang's
 // manifest, preserving manifest order (newest first).
 func FetchVanillaVersions() ([]VersionEntry, error) {
-	m, err := fetchManifest()
+	m, err := fetchManifest(context.Background())
 	if err != nil {
 		return nil, err
 	}
@@ -165,29 +166,29 @@ func isPrerelease(version string) bool {
 	return false
 }
 
-func fetchManifest() (*VersionManifest, error) {
+func fetchManifest(ctx context.Context) (*VersionManifest, error) {
 	var m VersionManifest
-	if err := request.CachedJSON(manifestURL, &m, versionListTTL); err != nil {
+	if err := request.CachedJSONContext(ctx, manifestURL, &m, versionListTTL); err != nil {
 		return nil, err
 	}
 	return &m, nil
 }
 
-func fetchVersionDetails(url string) (*VersionDetails, error) {
+func fetchVersionDetails(ctx context.Context, url string) (*VersionDetails, error) {
 	var d VersionDetails
-	if err := request.JSON(url, &d); err != nil {
+	if err := request.JSONContext(ctx, url, &d); err != nil {
 		return nil, err
 	}
 	return &d, nil
 }
 
-func fetchLoaderProfile(loader, mcVersion, loaderVersion string) (*FabricProfile, error) {
+func fetchLoaderProfile(ctx context.Context, loader, mcVersion, loaderVersion string) (*FabricProfile, error) {
 	ep, ok := fabricLike[loader]
 	if !ok {
 		return nil, fmt.Errorf("unsupported loader %q", loader)
 	}
 	var p FabricProfile
-	if err := request.JSON(fmt.Sprintf(ep.profile, mcVersion, loaderVersion), &p); err != nil {
+	if err := request.JSONContext(ctx, fmt.Sprintf(ep.profile, mcVersion, loaderVersion), &p); err != nil {
 		return nil, err
 	}
 	return &p, nil

@@ -3,51 +3,99 @@ package download
 
 import (
 	"archive/zip"
+	"context"
+	"crypto/sha1"
+	"encoding/hex"
 	"fmt"
 	"io"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"deckanator/internal/errs"
 )
 
-// File downloads url into dest atomically: data is written to dest+".tmp"
-// and renamed on success. If dest already exists, the download is skipped.
-// On any failure the temporary file is cleaned up.
-func File(url, dest string) (e error) {
-	if _, err := os.Stat(dest); err == nil {
-		return nil
+// Artifact describes a file in a game or runtime manifest. Older loader
+// manifests may provide only the URL.
+type Artifact struct {
+	URL  string `json:"url,omitempty"`
+	SHA1 string `json:"sha1,omitempty"`
+	Size int64  `json:"size,omitempty"`
+}
+
+// Valid checks the size and SHA-1 supplied by the manifest. Files older
+// than a completed verification only need their size checked on startup.
+func (a Artifact) Valid(path string, verifiedBefore time.Time) bool {
+	info, err := os.Stat(path)
+	if err != nil || !info.Mode().IsRegular() || (a.Size != 0 && info.Size() != a.Size) {
+		return false
 	}
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+	if a.SHA1 == "" || info.ModTime().Before(verifiedBefore) {
+		return true
+	}
+	digest, err := fileSHA1(path)
+	return err == nil && strings.EqualFold(digest, a.SHA1)
+}
+
+// Fetch verifies cached bytes and publishes a complete replacement atomically.
+func (a Artifact) Fetch(ctx context.Context, dest string) (e error) {
+	if err := ctx.Err(); err != nil {
 		return err
 	}
-
-	tmp := dest + ".tmp"
-	f, err := os.Create(tmp)
+	if a.Valid(dest, time.Time{}) {
+		return nil
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, a.URL, nil)
 	if err != nil {
 		return err
 	}
-	defer errs.Close(&e, f)
-	defer errs.DoSilentOnError(&e, errs.Remove(tmp))
-
-	resp, err := http.Get(url)
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return err
 	}
 	defer errs.Close(&e, resp.Body)
-
 	if resp.StatusCode != http.StatusOK {
-		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, url)
+		return fmt.Errorf("HTTP %d: %s", resp.StatusCode, a.URL)
 	}
-	if _, err := io.Copy(f, resp.Body); err != nil {
+
+	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
 		return err
+	}
+	f, err := os.CreateTemp(filepath.Dir(dest), ".download-*")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close(); _ = os.Remove(f.Name()) }()
+	hash := sha1.New()
+	n, err := io.Copy(io.MultiWriter(f, hash), resp.Body)
+	if err != nil {
+		return err
+	}
+	if a.Size != 0 && n != a.Size {
+		return fmt.Errorf("%s: expected %d bytes, received %d", dest, a.Size, n)
+	}
+	if a.SHA1 != "" && !strings.EqualFold(hex.EncodeToString(hash.Sum(nil)), a.SHA1) {
+		return fmt.Errorf("%s: SHA-1 mismatch", dest)
 	}
 	if err := f.Close(); err != nil {
 		return err
 	}
-	return os.Rename(tmp, dest)
+	return os.Rename(f.Name(), dest)
+}
+
+func fileSHA1(path string) (_ string, e error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer errs.Close(&e, f)
+	hash := sha1.New()
+	if _, err := io.Copy(hash, f); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
 // ExtractNatives copies the platform-native libraries out of jarPath into
@@ -83,6 +131,25 @@ func isNativeLib(name string) bool {
 		strings.HasSuffix(name, ".dll")
 }
 
+// NativesPresent checks that the libraries extracted from an older install
+// still exist in the directory used by the JVM.
+func NativesPresent(jarPath, destDir string) bool {
+	r, err := zip.OpenReader(jarPath)
+	if err != nil {
+		return false
+	}
+	defer func() { _ = r.Close() }()
+	for _, entry := range r.File {
+		if !entry.FileInfo().IsDir() && isNativeLib(entry.Name) {
+			info, err := os.Stat(filepath.Join(destDir, filepath.Base(entry.Name)))
+			if err != nil || !info.Mode().IsRegular() {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 func copyZipEntry(f *zip.File, dest string) (e error) {
 	rc, err := f.Open()
 	if err != nil {
@@ -90,12 +157,16 @@ func copyZipEntry(f *zip.File, dest string) (e error) {
 	}
 	defer errs.Close(&e, rc)
 
-	out, err := os.Create(dest)
+	out, err := os.CreateTemp(filepath.Dir(dest), ".native-*")
 	if err != nil {
 		return err
 	}
-	defer errs.Close(&e, out)
-
-	_, err = io.Copy(out, rc)
-	return err
+	defer func() { _ = out.Close(); _ = os.Remove(out.Name()) }()
+	if _, err := io.Copy(out, rc); err != nil {
+		return err
+	}
+	if err := out.Close(); err != nil {
+		return err
+	}
+	return os.Rename(out.Name(), dest)
 }

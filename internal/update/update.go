@@ -218,8 +218,12 @@ func Install(version string, progress func(stage string, current, total int)) er
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return err
 	}
-	path := filepath.Join(dir, assetName)
-	defer func() { _ = os.Remove(path) }()
+	staging, err := os.MkdirTemp(dir, "update-")
+	if err != nil {
+		return err
+	}
+	defer func() { _ = os.RemoveAll(staging) }()
+	path := filepath.Join(staging, assetName)
 
 	if err := download(url, path, progress); err != nil {
 		return err

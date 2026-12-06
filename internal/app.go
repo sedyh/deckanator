@@ -1,7 +1,4 @@
-// Package internal hosts the Wails-bound App type. It is intentionally
-// thin: every method forwards to a subpackage under internal/ or pkg/.
-// The package name "internal" is preserved so that Wails-generated
-// frontend bindings keep their existing import path (go/internal/App).
+// Package internal exposes launcher operations to the Wails frontend.
 package internal
 
 import (
@@ -17,7 +14,7 @@ import (
 	"syscall"
 	"time"
 
-	wailsruntime "github.com/wailsapp/wails/v2/pkg/runtime"
+	"github.com/wailsapp/wails/v3/pkg/application"
 
 	"deckanator/internal/actionset"
 	"deckanator/internal/config"
@@ -28,17 +25,17 @@ import (
 	"deckanator/internal/modrinth"
 	"deckanator/internal/profile"
 	"deckanator/internal/settings"
-	"deckanator/internal/update"
 )
 
 // App is the type bound to the Wails frontend. Methods exported on *App
 // are callable from JavaScript.
 type App struct {
-	ctx     context.Context
+	app     *application.App
 	version string
 
-	procMu   sync.Mutex
-	gameProc *os.Process
+	installMu sync.Mutex
+	procMu    sync.Mutex
+	gameProc  *os.Process
 }
 
 func (a *App) setGameProc(p *os.Process) {
@@ -130,46 +127,30 @@ func (a *App) LogDebug(msg string) {
 	fmt.Fprintln(os.Stderr, "[ui]", msg)
 }
 
-// CheckUpdate compares the running version against the latest GitHub
-// release.
-func (a *App) CheckUpdate() (update.Info, error) { return update.Check(a.version) }
-
-// InstallUpdate downloads the given release's flatpak bundle and
-// installs it over the running app, reporting update:progress events.
-// The new version starts on the next launch; Steam needs no restart.
-func (a *App) InstallUpdate(version string) error {
-	return update.Install(version, func(stage string, current, total int) {
-		wailsruntime.EventsEmit(a.ctx, "update:progress", map[string]any{
-			"stage": stage, "current": current, "total": total,
-		})
-	})
-}
-
 // QuitLauncher exits the app (used after an update so the next launch
 // runs the new version). Deferred to a goroutine: quitting from inside
 // a binding deadlocks the macOS main thread.
 func (a *App) QuitLauncher() {
 	go func() {
 		time.Sleep(300 * time.Millisecond)
-		wailsruntime.Quit(a.ctx)
+		a.app.Quit()
 	}()
 }
 
 // New returns an App ready to be handed to Wails. version is the build
 // identifier injected via -ldflags (tag on CI releases, short commit
 // hash on local builds, "dev" otherwise).
-func New(version string) *App { return &App{version: version} }
+func New(app *application.App, version string) *App { return &App{app: app, version: version} }
 
-// Startup captures the Wails context used for event emission and, on a
-// Deck desktop session, starts the passive action-set watcher.
-func (a *App) Startup(ctx context.Context) {
-	a.ctx = ctx
+// ServiceStartup starts the passive action-set watcher on a Deck desktop session.
+func (a *App) ServiceStartup(ctx context.Context, _ application.ServiceOptions) error {
 	if a.IsDeckDesktop() {
 		actionset.Watch(ctx, func(gamepadSet bool) {
 			fmt.Fprintln(os.Stderr, "[actionset] gamepad =", gamepadSet)
-			wailsruntime.EventsEmit(a.ctx, "actionset", gamepadSet)
+			a.app.Event.Emit("actionset", gamepadSet)
 		})
 	}
+	return nil
 }
 
 // GetVersion returns the build identifier shown in the UI.
@@ -222,19 +203,22 @@ func (a *App) GetLoaderGameVersions(loader string) ([]string, error) {
 
 // IsInstalled reports whether the given install is already on disk.
 func (a *App) IsInstalled(loader, mcVersion, fabricVersion string) bool {
-	return minecraft.IsInstalled(loader, mcVersion, fabricVersion)
+	return minecraft.IsInstalled(loader, mcVersion, fabricVersion, java.Find)
 }
 
 // Install downloads Minecraft (plus Fabric if requested) and emits
 // progress events to the frontend.
-func (a *App) Install(loader, mcVersion, fabricVersion, javaComponent string) error {
+func (a *App) Install(ctx context.Context, loader, mcVersion, fabricVersion, javaComponent string) error {
+	if !a.installMu.TryLock() {
+		return fmt.Errorf("a game installation is already in progress")
+	}
+	defer a.installMu.Unlock()
 	return minecraft.Install(
-		a.ctx,
+		ctx,
 		loader, mcVersion, fabricVersion, javaComponent,
 		func(component string, major int, p minecraft.ProgressFunc) (string, error) {
-			return java.Ensure(component, major, java.ProgressFunc(p))
+			return java.Ensure(ctx, component, major, java.ProgressFunc(p))
 		},
-		java.Cached,
 		a.emitProgress,
 	)
 }
@@ -411,7 +395,7 @@ func (a *App) Launch(profileID string) error {
 		}
 		if err := minecraft.Launch(p, minecraft.LaunchOptions{
 			EnsureJava: func(component string, major int, pf minecraft.ProgressFunc) (string, error) {
-				return java.Ensure(component, major, java.ProgressFunc(pf))
+				return java.Ensure(a.app.Context(), component, major, java.ProgressFunc(pf))
 			},
 			OnStarted:   a.setGameProc,
 			DetachAfter: detach,
@@ -428,7 +412,7 @@ func (a *App) Launch(profileID string) error {
 		if cfg.CloseAfterLaunch {
 			go func() {
 				time.Sleep(500 * time.Millisecond)
-				wailsruntime.Quit(a.ctx)
+				a.app.Quit()
 			}()
 		}
 		return nil
@@ -436,10 +420,13 @@ func (a *App) Launch(profileID string) error {
 	return fmt.Errorf("profile not found: %s", profileID)
 }
 
+// InstallProgress is the progress of the active Minecraft installation.
+type InstallProgress struct {
+	Stage   string `json:"stage"`
+	Current int    `json:"current"`
+	Total   int    `json:"total"`
+}
+
 func (a *App) emitProgress(stage string, current, total int) {
-	wailsruntime.EventsEmit(a.ctx, "install:progress", map[string]any{
-		"stage":   stage,
-		"current": current,
-		"total":   total,
-	})
+	a.app.Event.Emit("install:progress", InstallProgress{Stage: stage, Current: current, Total: total})
 }

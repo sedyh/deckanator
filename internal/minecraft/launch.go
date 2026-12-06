@@ -8,12 +8,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"runtime"
 	"strings"
 	"time"
 
 	"deckanator/internal/config"
-	"deckanator/internal/maven"
 	"deckanator/internal/profile"
 )
 
@@ -44,96 +42,18 @@ type LaunchOptions struct {
 	Fullscreen bool
 }
 
-// Launch starts Minecraft for the given profile. It blocks up to 5s to
-// confirm the JVM process survived startup; after that, it returns nil
-// and lets the process keep running in the background.
+// Launch starts the prepared game and watches it until exit or the requested detach time.
 func Launch(p profile.Profile, opts LaunchOptions) error {
 	dir := config.GameDir()
-	mcVersion := p.MCVersion
-	if mcVersion == "" {
-		return fmt.Errorf("no version selected")
-	}
-
-	vanilla, err := loadVersionDetailsFile(filepath.Join(dir, "versions", mcVersion, mcVersion+".json"))
-	if err != nil {
-		return fmt.Errorf("version json: %w", err)
-	}
-
-	component := "java-runtime-gamma"
-	major := 0
-	if vanilla.JavaVersion != nil {
-		if vanilla.JavaVersion.Component != "" {
-			component = vanilla.JavaVersion.Component
-		}
-		major = vanilla.JavaVersion.MajorVersion
-	}
-	java, err := opts.EnsureJava(component, major, func(string, int, int) {})
+	cmd, err := prepareCommand(dir, p, opts)
 	if err != nil {
 		return err
 	}
-
-	mainClass := vanilla.MainClass
-	var extraLibs []Library
-
-	// A profile whose saved loader version was lost must not silently
-	// launch as vanilla: recover the version from the versions dir.
-	if IsFabricLike(p.Loader) && p.FabricLoaderVersion == "" {
-		p.FabricLoaderVersion = InstalledLoaderVersion(p.Loader, mcVersion)
-	}
-
-	if IsFabricLike(p.Loader) && p.FabricLoaderVersion != "" {
-		id := loaderProfileID(p.Loader, mcVersion, p.FabricLoaderVersion)
-		prof, err := loadFabricProfileFile(filepath.Join(dir, "versions", id, id+".json"))
-		if err != nil {
-			return fmt.Errorf("%s json: %w", p.Loader, err)
-		}
-		mainClass = prof.MainClass
-		extraLibs = prof.Libraries
-	}
-
-	libDir := filepath.Join(dir, "libraries")
-	nativesDir := filepath.Join(dir, "versions", mcVersion, "natives")
-	gameDir := filepath.Join(dir, "profiles", p.ID)
-	assetsDir := filepath.Join(dir, "assets")
-
-	if err := os.MkdirAll(gameDir, 0o755); err != nil {
-		return err
-	}
-
-	allLibs := append(FilterLibraries(vanilla.Libraries), FilterLibraries(extraLibs)...)
-	classpath := buildClasspath(allLibs, libDir, filepath.Join(dir, "versions", mcVersion, mcVersion+".jar"))
-
-	playerName := p.PlayerName
-	if playerName == "" {
-		playerName = "Player"
-	}
-
-	vars := map[string]string{
-		"auth_player_name":  playerName,
-		"version_name":      mcVersion,
-		"game_directory":    gameDir,
-		"assets_root":       assetsDir,
-		"assets_index_name": vanilla.AssetIndex.ID,
-		"auth_uuid":         "00000000-0000-0000-0000-000000000000",
-		"auth_access_token": "0",
-		"clientid":          "",
-		"auth_xuid":         "",
-		"user_type":         "legacy",
-		"version_type":      "release",
-		"natives_directory": nativesDir,
-		"launcher_name":     "deckanator",
-		"launcher_version":  "1.0",
-		"classpath":         classpath,
-	}
-
-	args := assembleArgs(p.Loader, opts, vanilla, mainClass, vars)
 
 	logPath := filepath.Join(dir, "launcher.log")
 	logFile, _ := os.OpenFile(logPath, os.O_CREATE|os.O_WRONLY|os.O_TRUNC, 0o644)
 
 	var stderrBuf bytes.Buffer
-	cmd := exec.Command(java, args...)
-	cmd.Dir = gameDir
 	if logFile != nil {
 		cmd.Stdout = logFile
 		cmd.Stderr = logFile
@@ -142,6 +62,9 @@ func Launch(p profile.Profile, opts LaunchOptions) error {
 	}
 
 	if err := cmd.Start(); err != nil {
+		if logFile != nil {
+			_ = logFile.Close()
+		}
 		return fmt.Errorf("failed to start: %w", err)
 	}
 	if opts.OnStarted != nil {
@@ -188,6 +111,83 @@ func Launch(p profile.Profile, opts LaunchOptions) error {
 	return nil
 }
 
+// prepareCommand resolves the installed game and loader manifests without starting the JVM.
+func prepareCommand(dir string, p profile.Profile, opts LaunchOptions) (*exec.Cmd, error) {
+	mcVersion := p.MCVersion
+	if mcVersion == "" {
+		return nil, fmt.Errorf("no version selected")
+	}
+
+	vanilla, err := loadVersionDetailsFile(filepath.Join(dir, "versions", mcVersion, mcVersion+".json"))
+	if err != nil {
+		return nil, fmt.Errorf("version json: %w", err)
+	}
+
+	component, major := vanilla.javaRequirement("")
+	java, err := opts.EnsureJava(component, major, func(string, int, int) {})
+	if err != nil {
+		return nil, err
+	}
+
+	var inherited *FabricProfile
+	if IsFabricLike(p.Loader) {
+		if p.FabricLoaderVersion == "" {
+			p.FabricLoaderVersion = installedLoaderVersion(dir, p.Loader, mcVersion)
+		}
+		if p.FabricLoaderVersion == "" {
+			return nil, fmt.Errorf("%s loader not installed for %s", p.Loader, mcVersion)
+		}
+		id := loaderProfileID(p.Loader, mcVersion, p.FabricLoaderVersion)
+		inherited, err = loadFabricProfileFile(filepath.Join(dir, "versions", id, id+".json"))
+		if err != nil {
+			return nil, fmt.Errorf("%s json: %w", p.Loader, err)
+		}
+	}
+
+	libDir := filepath.Join(dir, "libraries")
+	nativesDir := filepath.Join(dir, "versions", mcVersion, "natives")
+	gameDir := filepath.Join(dir, "profiles", p.ID)
+	assetsDir := filepath.Join(dir, "assets")
+
+	if err := os.MkdirAll(gameDir, 0o755); err != nil {
+		return nil, err
+	}
+
+	var extra []Library
+	if inherited != nil {
+		extra = inherited.Libraries
+	}
+	classpath := buildClasspath(append(FilterLibraries(extra), FilterLibraries(vanilla.Libraries)...), libDir, filepath.Join(dir, "versions", mcVersion, mcVersion+".jar"))
+
+	playerName := p.PlayerName
+	if playerName == "" {
+		playerName = "Player"
+	}
+
+	vars := map[string]string{
+		"auth_player_name":  playerName,
+		"version_name":      mcVersion,
+		"game_directory":    gameDir,
+		"assets_root":       assetsDir,
+		"assets_index_name": vanilla.AssetIndex.ID,
+		"auth_uuid":         "00000000-0000-0000-0000-000000000000",
+		"auth_access_token": "0",
+		"clientid":          "",
+		"auth_xuid":         "",
+		"user_type":         "legacy",
+		"version_type":      "release",
+		"natives_directory": nativesDir,
+		"launcher_name":     "deckanator",
+		"launcher_version":  "1.0",
+		"classpath":         classpath,
+	}
+
+	args := assembleArgs(p.Loader, opts, vanilla, inherited, vars)
+	cmd := exec.Command(java, args...)
+	cmd.Dir = gameDir
+	return cmd, nil
+}
+
 // benignChainRe matches exception chains Minecraft logs during normal
 // offline play (Realms and account services always fail without a
 // Microsoft account); they must not be mistaken for a crash.
@@ -197,8 +197,18 @@ var benignChainRe = regexp.MustCompile(`RealmsServiceException|InvalidCredential
 // the launcher's own additions (heap cap, fullscreen, and suppression
 // of the fabric-like loaders' Swing error dialog so crashes surface
 // only through our error panel).
-func assembleArgs(loader string, opts LaunchOptions, vanilla *VersionDetails, mainClass string, vars map[string]string) []string {
+func assembleArgs(loader string, opts LaunchOptions, vanilla *VersionDetails, inherited *FabricProfile, vars map[string]string) []string {
 	jvmArgs, gameArgs := buildArgs(vanilla, vars)
+	mainClass := vanilla.MainClass
+	if inherited != nil {
+		if inherited.MainClass != "" {
+			mainClass = inherited.MainClass
+		}
+		if args := inherited.Arguments; args != nil {
+			jvmArgs = append(jvmArgs, filterJVMArgs(extractArgs(args.JVM, vars))...)
+			gameArgs = append(gameArgs, extractArgs(args.Game, vars)...)
+		}
+	}
 	minMB, maxMB := opts.MemoryMinMB, opts.MemoryMaxMB
 	if minMB > 0 && maxMB > 0 && minMB > maxMB {
 		minMB = maxMB
@@ -234,32 +244,26 @@ func buildArgs(v *VersionDetails, vars map[string]string) (jvm, game []string) {
 }
 
 func buildClasspath(libs []Library, libDir, clientJar string) string {
-	sep := ":"
-	if runtime.GOOS == "windows" {
-		sep = ";"
-	}
 	parts := make([]string, 0, len(libs)+1)
 	seen := make(map[string]bool, len(libs))
 	for _, lib := range libs {
-		var rel string
-		switch {
-		case lib.Downloads != nil && lib.Downloads.Artifact != nil:
-			rel = lib.Downloads.Artifact.Path
-		case lib.Name != "":
-			rel = maven.LocalPath(lib.Name)
-		}
-		if rel == "" {
+		file, ok := libraryFile(lib, libDir)
+		if !ok {
 			continue
 		}
-		path := filepath.Join(libDir, rel)
-		if seen[path] {
-			continue
+		// Child manifests take precedence for the same Maven artifact and classifier.
+		key := file.path
+		coords := strings.SplitN(lib.Name, ":", 4)
+		if len(coords) >= 3 {
+			coords[2] = ""
+			key = strings.Join(coords, ":")
 		}
-		seen[path] = true
-		parts = append(parts, path)
+		if !seen[key] {
+			seen[key] = true
+			parts = append(parts, file.path)
+		}
 	}
-	parts = append(parts, clientJar)
-	return strings.Join(parts, sep)
+	return strings.Join(append(parts, clientJar), string(os.PathListSeparator))
 }
 
 func extractArgs(raw []any, vars map[string]string) []string {

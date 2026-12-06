@@ -3,6 +3,7 @@
 package request
 
 import (
+	"context"
 	"crypto/sha1"
 	"encoding/hex"
 	"encoding/json"
@@ -18,10 +19,12 @@ import (
 	"deckanator/internal/errs"
 )
 
-// Bytes performs a GET and returns the response body on HTTP 200.
-// Non-200 statuses are reported as errors.
-func Bytes(url string) (_ []byte, e error) {
-	resp, err := http.Get(url)
+func bytesContext(ctx context.Context, url string) (_ []byte, e error) {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, url, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
 		return nil, err
 	}
@@ -33,9 +36,9 @@ func Bytes(url string) (_ []byte, e error) {
 	return io.ReadAll(resp.Body)
 }
 
-// JSON performs a GET and decodes the response body into v on HTTP 200.
-func JSON(url string, v any) error {
-	data, err := Bytes(url)
+// JSONContext fetches and decodes a JSON response.
+func JSONContext(ctx context.Context, url string, v any) error {
+	data, err := bytesContext(ctx, url)
 	if err != nil {
 		return err
 	}
@@ -62,6 +65,10 @@ func cachePath(url string) string {
 // Entries younger than ttl are served without touching the network; on
 // fetch failure a stale entry of any age is used as a fallback.
 func CachedJSON(url string, v any, ttl time.Duration) error {
+	return CachedJSONContext(context.Background(), url, v, ttl)
+}
+
+func CachedJSONContext(ctx context.Context, url string, v any, ttl time.Duration) error {
 	cacheMu.Lock()
 	entry, inMem := memCache[url]
 	cacheMu.Unlock()
@@ -85,7 +92,7 @@ func CachedJSON(url string, v any, ttl time.Duration) error {
 		return json.Unmarshal(diskData, v)
 	}
 
-	data, err := Bytes(url)
+	data, err := bytesContext(ctx, url)
 	if err == nil {
 		if json.Unmarshal(data, v) == nil {
 			cacheMu.Lock()
@@ -100,6 +107,9 @@ func CachedJSON(url string, v any, ttl time.Duration) error {
 	}
 
 	// Network failed: fall back to any stale copy.
+	if ctx.Err() != nil {
+		return ctx.Err()
+	}
 	if inMem {
 		return json.Unmarshal(entry.data, v)
 	}

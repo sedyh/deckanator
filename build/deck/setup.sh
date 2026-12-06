@@ -4,7 +4,7 @@
 set -euo pipefail
 
 HOST="${DECK_HOST:-steamdeck}"
-GO_VERSION="1.25.8"
+GO_VERSION=$(awk '$1 == "go" { print $2 }' go.mod)
 
 echo "[1/3] GNOME SDK 50 on the Deck..."
 ssh "$HOST" '

@@ -1,36 +1,34 @@
-import { CheckUpdate } from '../../wailsjs/go/internal/App.js'
+import { writable } from 'svelte/store'
+import { Events } from '@wailsio/runtime'
+import { UpdateState } from '../../bindings/events/index.js'
+import { Check, GetState, Install } from '../../bindings/deckanator/internal/update/updateservice.js'
 
-// A shared update check, first run at boot: the settings panel opens
-// with the answer already cached instead of flashing "Checking...".
-// Until the first answer (`resolved`) the panel shows nothing; manual
-// re-checks keep the button visible in its checking state.
-// States: checking | uptodate | available | error. `supported` says
-// whether this build can install updates itself (the Linux flatpak).
-let state = { state: 'checking', latest: '', supported: false, resolved: false }
-const listeners = new Set()
+/** @type {import('../../bindings/deckanator/internal/update/models.js').State} */
+let latest = { revision: -1, status: '', resolved: false, version: '', stage: '', current: 0, total: 0, error: '' }
+const { subscribe, set } = writable(latest)
+export const updateState = { subscribe }
 
-export function getUpdateState() { return state }
-
-export function onUpdateState(cb) {
-  listeners.add(cb)
-  return () => listeners.delete(cb)
+function accept(state) {
+  if (state.revision <= latest.revision) return
+  latest = state
+  set(state)
 }
 
-function set(next) {
-  state = next
-  for (const cb of Array.from(listeners)) {
-    try { cb(state) } catch (err) { console.error('[update]', err) }
-  }
+function receive(call) {
+  const revision = latest.revision
+  return call.then(accept).catch(err => {
+    console.error('[update]', err)
+    if (latest.revision === revision && latest.status !== 'working' && latest.status !== 'done') {
+      set({ ...latest, status: 'error', resolved: true, error: String(err) })
+    }
+  })
 }
 
-export function startUpdateCheck() {
-  set({ ...state, state: 'checking' })
-  CheckUpdate().then(info => {
-    set({
-      state: info.available ? 'available' : 'uptodate',
-      latest: info.version,
-      supported: info.supported,
-      resolved: true,
-    })
-  }).catch(() => set({ ...state, state: 'error', resolved: true }))
+export function watchUpdates() {
+  const off = Events.On(UpdateState, ({ data }) => accept(data))
+  receive(GetState())
+  return off
 }
+
+export function startUpdateCheck() { return receive(Check()) }
+export function installUpdate(version) { return receive(Install(version)) }

@@ -1,12 +1,13 @@
 <script>
   import { onMount, onDestroy, tick } from 'svelte'
-  import { EventsOn, ClipboardSetText } from '../wailsjs/runtime/runtime.js'
+  import { Clipboard, Events } from '@wailsio/runtime'
+  import { Actionset, InstallProgress } from '../bindings/events/index.js'
   import {
     GetProfiles, CreateProfile, SaveProfile, DeleteProfile, GetIcons,
     GetVanillaVersions, GetLoaderVersions, GetLoaderGameVersions,
     IsInstalled, Install, Launch, CleanGameData, GetVersion, AnalyzeCrash, IsDeckDesktop,
     InstalledLoaderVersion, GetLauncherLog, StopGame, GetSettings, SaveSettings, LogDebug
-  } from '../wailsjs/go/internal/App.js'
+  } from '../bindings/deckanator/internal/app.js'
 
   import Carousel       from './components/Carousel.svelte'
   import VersionSelector from './components/VersionSelector.svelte'
@@ -16,7 +17,7 @@
   import { fade } from 'svelte/transition'
   import { GlyphA, GlyphB, GlyphX, GlyphY, GlyphDPadH, GlyphDPadV, IconPlus } from './lib/icons.js'
   import { setupActions } from './lib/actions.js'
-  import { startUpdateCheck } from './lib/update.js'
+  import { startUpdateCheck, watchUpdates } from './lib/update.js'
   import { destroy as destroyInput, consumeKey, getInputMode, onInputModeChange, getMirrorState, onMirrorState } from './lib/input.js'
 
   let profiles        = []
@@ -102,12 +103,13 @@
     })
   }
 
+  let savingSettings = Promise.resolve()
   function onSettingsChange(e) {
-    const prevChannel = appSettings.updateChannel
+    const changed = e.detail.updateChannel !== appSettings.updateChannel
     appSettings = e.detail
-    SaveSettings(appSettings).then(() => {
-      // A channel flip changes what "latest" means: re-ask GitHub.
-      if (appSettings.updateChannel !== prevChannel) startUpdateCheck()
+    const saved = appSettings
+    savingSettings = savingSettings.then(() => SaveSettings(saved)).then(() => {
+      if (changed && saved.updateChannel === appSettings.updateChannel) startUpdateCheck()
     }).catch(() => {})
   }
 
@@ -147,6 +149,7 @@
   let installing          = false
   let launching           = false
   let checkingInstall     = false
+  let installCheck        = 0
   let progress            = { stage: '', current: 0, total: 100 }
   let activeInstallId     = ''
   let savedProgress       = { stage: '', current: 0, total: 100 }
@@ -259,7 +262,7 @@
       if (full) text = full
     } catch {}
     try { await navigator.clipboard.writeText(text) }
-    catch { try { ClipboardSetText(text) } catch {} }
+    catch { try { await Clipboard.SetText(text) } catch {} }
     errorCopied = true
     setTimeout(() => { errorCopied = false }, 1500)
   }
@@ -338,13 +341,17 @@
   $: document.body.classList.toggle('cursor-hidden', inputMode !== 'keyboard')
   onDestroy(() => { unsubInputMode(); unsubMirror(); destroyInput() })
 
-  onMount(async () => {
-    EventsOn('install:progress', d => { progress = d; savedProgress = d })
-    EventsOn('actionset', gp => {
+  onMount(() => {
+    const offUpdates = watchUpdates()
+    const offProgress = Events.On(InstallProgress, ({ data }) => { progress = data; savedProgress = data })
+    const offActionSet = Events.On(Actionset, ({ data: gp }) => {
       actionSetGamepad = gp
       if (gp) noticeDismissed = false
     })
+    return () => { offUpdates(); offProgress(); offActionSet() }
+  })
 
+  onMount(async () => {
     GetVersion().then(v => { appVersion = v }).catch(() => {})
     startUpdateCheck()
     IsDeckDesktop().then(v => {
@@ -398,23 +405,34 @@
   }
 
   async function checkInstalled() {
-    if (!selectedMC) return
-    if (!profile?.mcVersion) {
+    const request = ++installCheck
+    const id = profile?.id
+    if (!selectedMC || !profile?.mcVersion) {
+      checkingInstall = false
       installed = false
       if (profile) installedMap = { ...installedMap, [profile.id]: false }
       return
     }
     checkingInstall = true
-    installed = await IsInstalled(loader, selectedMC, isFabricLike ? selectedFabric : '')
-    if (profile) installedMap = { ...installedMap, [profile.id]: installed }
-    checkingInstall = false
+    try {
+      const ready = await IsInstalled(loader, selectedMC, isFabricLike ? selectedFabric : '')
+      if (request === installCheck && profile?.id === id) {
+        installed = ready
+        installedMap = { ...installedMap, [id]: ready }
+      }
+    } finally {
+      if (request === installCheck) checkingInstall = false
+    }
   }
 
   async function checkAllInstalled() {
+    const checks = new Map()
     const results = await Promise.all(profiles.map(async p => {
       if (!p.mcVersion) return [p.id, false]
-      const ok = await IsInstalled(p.loader, p.mcVersion, p.loader === 'fabric' ? p.fabricLoaderVersion : '')
-      return [p.id, ok]
+      const target = [p.loader, p.mcVersion, FABRIC_LIKE.includes(p.loader) ? p.fabricLoaderVersion || '' : '']
+      const key = JSON.stringify(target)
+      if (!checks.has(key)) checks.set(key, IsInstalled(...target))
+      return [p.id, await checks.get(key)]
     }))
     installedMap = Object.fromEntries(results)
   }
@@ -433,24 +451,24 @@
   }
 
   async function handleInstall() {
-    if (!profile) return
+    if (!profile || activeInstallId) return
     const saved = {
       ...profile,
       loader,
       mcVersion: selectedMC,
       fabricLoaderVersion: isFabricLike ? selectedFabric : ''
     }
-    await SaveProfile(saved)
-    profiles = profiles.map(p => p.id === saved.id ? saved : p)
-
-    const installId = profile.id
+    const installId = saved.id
+    const java = selectedJava
     activeInstallId = installId
     error      = ''
     installing = true
     progress   = { stage: 'Preparing...', current: 0, total: 100 }
     savedProgress = progress
     try {
-      await Install(loader, selectedMC, isFabricLike ? selectedFabric : '', selectedJava)
+      await SaveProfile(saved)
+      profiles = profiles.map(p => p.id === installId ? saved : p)
+      await Install(saved.loader, saved.mcVersion, saved.fabricLoaderVersion, java)
       if (profile?.id === installId) installed = true
       await checkAllInstalled()
     } catch (e) {

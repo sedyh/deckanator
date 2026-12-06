@@ -1,7 +1,7 @@
 <script>
   import { createEventDispatcher, onMount, onDestroy } from 'svelte'
   import { IconSettings, IconTrash, IconFolder } from '../lib/icons.js'
-  import { OpenProfileDir } from '../../wailsjs/go/internal/App.js'
+  import { OpenProfileDir } from '../../bindings/deckanator/internal/app.js'
 
   export let profiles = []
   export let icons = []

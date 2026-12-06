@@ -29,7 +29,7 @@
 //     generate their own repeats in the poll loop instead (works uniformly
 //     for held keys and held gamepad buttons).
 
-import { LogDebug } from '../../wailsjs/go/internal/App.js'
+import { LogDebug } from '../../bindings/deckanator/internal/app.js'
 
 // WebKitGTK does not forward console.log to the terminal; diagnostics
 // route through the backend to be visible in `flatpak run` output.

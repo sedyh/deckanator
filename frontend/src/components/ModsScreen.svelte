@@ -3,7 +3,7 @@
   import {
     SearchMods, GetModVersions, InstallMod, DeleteMod, ListMods, FetchModInfo, CountWorlds,
     GetDatapackManagerStatus, SetOnScreenKeyboard
-  } from '../../wailsjs/go/internal/App.js'
+  } from '../../bindings/deckanator/internal/app.js'
   import SteamSelect from './SteamSelect.svelte'
   import { IconSearch, IconTrash, IconArrowLeft, IconDownload, IconBan } from '../lib/icons.js'
   import { consumeKey, getInputMode, setInputModeLock } from '../lib/input.js'

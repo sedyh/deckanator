@@ -47,7 +47,13 @@ This removes the binary, `.desktop` entries, and the Steam shortcut.
 
 ## Update
 
-Re-run the install command - existing Steam artwork is preserved.
+On Steam Deck, open Settings and select the available update. You can close
+Settings during the download and reopen it to see progress. When installation
+finishes, select **Restart to finish** and launch Deckanator again from Steam.
+The stable channel offers published releases. The beta channel also offers
+release candidates. Both download the Flatpak bundle from GitHub Releases.
+
+You can also re-run the install command. It preserves existing Steam artwork.
 
 ## Steam Artwork
 
@@ -71,15 +77,18 @@ USDT TRC20 - `TDgzdVPub2tgUSvhhnLHoTagSpyhk7f179`
 
 ## Build
 
-Requires [Go](https://go.dev) and [Wails](https://wails.io).
+The desktop app uses Wails 3. Install the Go version listed in `go.mod` and
+Node.js with npm. Linux builds use GTK 3 and WebKitGTK 4.1. On Ubuntu 22.04
+the development packages are `libgtk-3-dev` and `libwebkit2gtk-4.1-dev`.
 
 ```bash
-# Install tools
-go install tool
-
-# macOS
-task build:mac
+# macOS (Intel app, macOS 12 or later)
+go tool task build:mac
 
 # Linux / Steam Deck
-task build:linux
+go tool task build:linux
+
+# Local development with live reload
+go install -tags gtk3 tool
+wails3 dev
 ```

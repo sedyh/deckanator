@@ -1,0 +1,14 @@
+version: '3'
+
+dev_mode:
+  root_path: .
+  ignore:
+    dir: [.git, .task, .scratch, build, frontend]
+    watched_extension: ['*.go']
+  executes:
+    - cmd: go tool task frontend
+      type: blocking
+    - cmd: wails3 task common:dev:frontend
+      type: background
+    - cmd: go run -tags gtk3 .
+      type: primary

@@ -8,7 +8,7 @@ HOST="${DECK_HOST:-steamdeck}"
 VERSION="dev-$(git rev-parse --short HEAD)"
 
 echo "[1/4] Frontend build..."
-npm --prefix frontend run build >/dev/null 2>&1
+go tool task frontend
 
 echo "[2/4] Sync sources to the Deck..."
 rsync -az --delete \

@@ -2,81 +2,51 @@
   import { createEventDispatcher, onMount, onDestroy, tick } from 'svelte'
   import { fade, fly } from 'svelte/transition'
   import { consumeKey } from '../lib/input.js'
-  import { InstallUpdate, QuitLauncher } from '../../wailsjs/go/internal/App.js'
-  import { EventsOn, EventsOff } from '../../wailsjs/runtime/runtime.js'
-  import { getUpdateState, onUpdateState, startUpdateCheck } from '../lib/update.js'
+  import { QuitLauncher } from '../../bindings/deckanator/internal/app.js'
+  import { installUpdate, startUpdateCheck, updateState } from '../lib/update.js'
 
   export let settings = { closeAfterLaunch: true, memoryMinMb: 0, memoryMaxMb: 0, fullscreen: false }
   export let version = ''
 
   const dispatch = createEventDispatcher()
 
-  // Self-update row. Deliberately Flathub-free: the bundle comes from
-  // GitHub and installs over the present runtime, so it works on
-  // networks where Flathub is blocked. Steam needs no restart - the
-  // next launch runs the new version. The check itself runs once at app
-  // boot (lib/update.js); the panel opens with the cached answer and
-  // the row appears only when there is one.
-  // Extra local states: working | done
-  let upd = { ...getUpdateState(), stage: '', pct: -1 }
-  // A manual check resolves near-instantly, which reads as a broken
-  // button: "Checking..." is held on screen for a beat, then the
-  // "Up to date" confirmation lingers before turning back into the
-  // action label.
-  const CHECK_MIN_MS = 1000
-  const UPTODATE_MS = 5000
+  // Keep the manual check visible long enough to read its confirmation.
+  let checkingTimer, confirmationTimer
+  let showChecking = false
   let justChecked = false
-  let justCheckedTimer
-  let checkStartedAt = 0
-  const unsubUpd = onUpdateState(s => {
-    // A shared re-check must not clobber an install in flight.
-    if (upd.state === 'working' || upd.state === 'done') return
-    if (s.state === 'checking') {
-      checkStartedAt = performance.now()
-      upd = { ...upd, ...s }
-      return
-    }
-    const apply = () => {
-      if (upd.state === 'checking' && s.state === 'uptodate') {
-        justChecked = true
-        clearTimeout(justCheckedTimer)
-        justCheckedTimer = setTimeout(() => { justChecked = false }, UPTODATE_MS)
-      }
-      upd = { ...upd, ...s }
-    }
-    const elapsed = performance.now() - checkStartedAt
-    if (upd.state === 'checking' && elapsed < CHECK_MIN_MS) {
-      setTimeout(apply, CHECK_MIN_MS - elapsed)
+  function checkFeedback(status) {
+    if (status === 'checking') {
+      clearTimeout(checkingTimer)
+      clearTimeout(confirmationTimer)
+      showChecking = true
+      justChecked = true
+      checkingTimer = setTimeout(() => { showChecking = false }, 1000)
+    } else if (status === 'uptodate' && justChecked) {
+      clearTimeout(confirmationTimer)
+      confirmationTimer = setTimeout(() => { justChecked = false }, 5000)
     } else {
-      apply()
-    }
-  })
-
-  async function updateAction() {
-    if (upd.state === 'error' || upd.state === 'uptodate') { startUpdateCheck(); return }
-    if (upd.state === 'done') { QuitLauncher(); return }
-    if (upd.state !== 'available' || !upd.supported) return
-    upd = { ...upd, state: 'working', stage: 'Preparing...', pct: -1 }
-    try {
-      await InstallUpdate(upd.latest)
-      upd = { ...upd, state: 'done' }
-    } catch {
-      upd = { ...upd, state: 'error' }
+      justChecked = false
     }
   }
 
+  $: upd = $updateState
+  $: checkFeedback(upd.status)
+  $: pct = upd.total > 0 ? Math.round(upd.current * 100 / upd.total) : -1
   $: updStatus =
-    upd.state === 'checking'  ? 'Checking...' :
-    upd.state === 'uptodate'  ? (justChecked ? 'Up to date' : 'Check for updates') :
-    upd.state === 'available' ? (upd.supported ? `Update to ${upd.latest}` : `New version ${upd.latest}`) :
-    upd.state === 'working'   ? (upd.pct >= 0 ? `${upd.stage} ${upd.pct}%` : upd.stage) :
-    upd.state === 'done'      ? 'Restart to finish' :
+    upd.status === 'checking' || (upd.status === 'uptodate' && showChecking) ? 'Checking...' :
+    upd.status === 'uptodate'  ? (justChecked ? 'Up to date' : 'Check for updates') :
+    upd.status === 'available' ? `Update to ${upd.version}` :
+    upd.status === 'working'   ? (pct >= 0 ? `${upd.stage} ${pct}%` : upd.stage) :
+    upd.status === 'done'      ? 'Restart to finish' :
     'Retry update check'
+  $: updInteractive = ['available', 'uptodate', 'done', 'error'].includes(upd.status)
+  $: updVisible = upd.resolved
 
-  $: updInteractive =
-    (upd.state === 'available' && upd.supported) ||
-    ['uptodate', 'done', 'error'].includes(upd.state)
-  $: updVisible = !!upd.resolved
+  function updateAction() {
+    if (upd.status === 'error' || upd.status === 'uptodate') startUpdateCheck()
+    else if (upd.status === 'available') installUpdate(upd.version)
+    else if (upd.status === 'done') QuitLauncher()
+  }
 
   // Heap slider: index 0 is Auto (no flag passed, the JVM decides),
   // index 1 is an empty spacer position (no tick, skipped when moving)
@@ -192,19 +162,11 @@
     const mb = settings.memoryMaxMb ?? 0
     const normalized = idxToMb(mbToIdx(mb))
     if (normalized !== mb) changeMem(normalized)
-    EventsOn('update:progress', d => {
-      upd = {
-        ...upd,
-        state: 'working',
-        stage: d.stage,
-        pct: d.total > 0 ? Math.round(d.current * 100 / d.total) : -1,
-      }
-    })
   })
   onDestroy(() => {
     window.removeEventListener('keydown', handleKey, true)
-    EventsOff('update:progress')
-    unsubUpd()
+    clearTimeout(checkingTimer)
+    clearTimeout(confirmationTimer)
   })
 </script>
 
@@ -301,15 +263,16 @@
     {#if updVisible}
       <button
         bind:this={updEl}
-        class="update-btn upd-{upd.state}"
+        class="update-btn upd-{upd.status}"
         class:focused={els[idx] === updEl}
         class:dim={!updInteractive}
+        title={upd.error || undefined}
         on:click={updateAction}
         on:focus={() => { idx = els.indexOf(updEl) }}
         tabindex="-1"
       >
-        {#if upd.state === 'working' && upd.pct >= 0}
-          <span class="upd-fill" style="width:{upd.pct}%" />
+        {#if upd.status === 'working' && pct >= 0}
+          <span class="upd-fill" style="width:{pct}%" />
         {/if}
         <span class="upd-label">{updStatus}</span>
       </button>

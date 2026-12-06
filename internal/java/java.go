@@ -3,6 +3,7 @@
 package java
 
 import (
+	"context"
 	"fmt"
 	"os"
 	"os/exec"
@@ -39,9 +40,7 @@ type runtimeFile struct {
 	Type       string `json:"type"`
 	Executable bool   `json:"executable"`
 	Downloads  *struct {
-		Raw struct {
-			URL string `json:"url"`
-		} `json:"raw"`
+		Raw download.Artifact `json:"raw"`
 	} `json:"downloads,omitempty"`
 	Target string `json:"target,omitempty"`
 }
@@ -50,20 +49,26 @@ type runtimeFile struct {
 // major (0 accepts any version). It tries the cached Mojang runtime
 // for component first, then any other cached Mojang runtime, then
 // system Java, and finally downloads the Mojang runtime for component.
-func Ensure(component string, major int, progress ProgressFunc) (string, error) {
+func Ensure(ctx context.Context, component string, major int, progress ProgressFunc) (string, error) {
 	if component == "" {
 		component = "java-runtime-gamma"
 	}
-	if j := Cached(component); j != "" && meets(j, major) {
+	if j := Find(component, major); j != "" {
 		return j, nil
+	}
+	return downloadMojang(ctx, component, progress)
+}
+
+// Find returns an installed, working runtime without fetching one.
+func Find(component string, major int) string {
+	if j := Cached(component); j != "" && meets(j, major) {
+		return j
 	}
 	if j := anyMojang(major); j != "" {
-		return j, nil
+		return j
 	}
-	if j, ok := findSystem(major); ok {
-		return j, nil
-	}
-	return downloadMojang(component, progress)
+	j, _ := findSystem(major)
+	return j
 }
 
 // Cached returns the path to the cached Mojang java binary for
@@ -164,21 +169,22 @@ func findBinary(dir string) string {
 		if err != nil {
 			return err
 		}
-		if found != "" || info == nil || info.IsDir() {
+		if info == nil || info.IsDir() {
 			return nil
 		}
 		if info.Name() == name && filepath.Base(filepath.Dir(path)) == "bin" {
 			found = path
+			return filepath.SkipAll
 		}
 		return nil
 	})
 	return found
 }
 
-func downloadMojang(component string, progress ProgressFunc) (string, error) {
+func downloadMojang(ctx context.Context, component string, progress ProgressFunc) (string, error) {
 	progress("Fetching Java runtime list", 1, 100)
 	var all allRuntimes
-	if err := request.JSON(allRuntimesURL, &all); err != nil {
+	if err := request.JSONContext(ctx, allRuntimesURL, &all); err != nil {
 		return "", fmt.Errorf("java runtime list: %w", err)
 	}
 
@@ -190,7 +196,7 @@ func downloadMojang(component string, progress ProgressFunc) (string, error) {
 
 	progress("Fetching Java manifest", 3, 100)
 	var m runtimeManifest
-	if err := request.JSON(entries[0].Manifest.URL, &m); err != nil {
+	if err := request.JSONContext(ctx, entries[0].Manifest.URL, &m); err != nil {
 		return "", fmt.Errorf("java manifest: %w", err)
 	}
 
@@ -199,7 +205,7 @@ func downloadMojang(component string, progress ProgressFunc) (string, error) {
 		return "", err
 	}
 
-	if err := downloadRuntimeFiles(destDir, m.Files, progress); err != nil {
+	if err := downloadRuntimeFiles(ctx, destDir, m.Files, progress); err != nil {
 		return "", err
 	}
 	if err := createRuntimeSymlinks(destDir, m.Files); err != nil {
@@ -214,7 +220,7 @@ func downloadMojang(component string, progress ProgressFunc) (string, error) {
 	return exe, nil
 }
 
-func downloadRuntimeFiles(destDir string, all map[string]runtimeFile, progress ProgressFunc) error {
+func downloadRuntimeFiles(ctx context.Context, destDir string, all map[string]runtimeFile, progress ProgressFunc) error {
 	type item struct {
 		path  string
 		entry runtimeFile
@@ -240,7 +246,7 @@ func downloadRuntimeFiles(destDir string, all map[string]runtimeFile, progress P
 			sem <- struct{}{}
 			defer func() { <-sem }()
 
-			if err := downloadOneRuntimeFile(filepath.Join(destDir, path), f); err != nil {
+			if err := downloadOneRuntimeFile(ctx, filepath.Join(destDir, path), f); err != nil {
 				mu.Lock()
 				dlErr = err
 				mu.Unlock()
@@ -258,11 +264,8 @@ func downloadRuntimeFiles(destDir string, all map[string]runtimeFile, progress P
 	return dlErr
 }
 
-func downloadOneRuntimeFile(dest string, f runtimeFile) error {
-	if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
-		return err
-	}
-	if err := download.File(f.Downloads.Raw.URL, dest); err != nil {
+func downloadOneRuntimeFile(ctx context.Context, dest string, f runtimeFile) error {
+	if err := f.Downloads.Raw.Fetch(ctx, dest); err != nil {
 		return err
 	}
 	if f.Executable {
@@ -277,6 +280,9 @@ func createRuntimeSymlinks(destDir string, files map[string]runtimeFile) error {
 			continue
 		}
 		link := filepath.Join(destDir, path)
+		if target, err := os.Readlink(link); err == nil && target == f.Target {
+			continue
+		}
 		if err := os.MkdirAll(filepath.Dir(link), 0o755); err != nil {
 			return err
 		}

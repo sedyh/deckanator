@@ -4,9 +4,13 @@ build/bin/
 # Frontend
 frontend/node_modules/
 frontend/dist/
+frontend/test-results/
 
-# Wails dev
+# Generated bindings and build files
+frontend/bindings/
 frontend/wailsjs/
+/rsrc_windows_*.syso
+/.task/
 
 # Go
 *.exe
