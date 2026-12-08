@@ -34,6 +34,7 @@ type App struct {
 	version string
 
 	installMu sync.Mutex
+	launchMu  sync.Mutex
 	procMu    sync.Mutex
 	gameProc  *os.Process
 }
@@ -416,6 +417,10 @@ func (a *App) FetchModInfo(profileID, projectID string) (modrinth.Info, error) {
 
 // Launch starts Minecraft for the given profile and quits the launcher.
 func (a *App) Launch(profileID string) error {
+	if !a.launchMu.TryLock() {
+		return fmt.Errorf("a game is already starting or running")
+	}
+	defer a.launchMu.Unlock()
 	profiles, err := profile.Load()
 	if err != nil {
 		return err
@@ -431,24 +436,34 @@ func (a *App) Launch(profileID string) error {
 		// copied in before the game starts.
 		modrinth.SyncDatapacks(profileID)
 		cfg := settings.Load()
-		var detach time.Duration
-		if cfg.CloseAfterLaunch {
-			detach = 15 * time.Second
-		}
-		if err := minecraft.Launch(p, minecraft.LaunchOptions{
+		opts := minecraft.LaunchOptions{
 			EnsureJava: func(component string, major int, pf minecraft.ProgressFunc) (string, error) {
 				return javaForLoader(p.Loader).Ensure(a.app.Context(), component, major, java.ProgressFunc(pf))
 			},
 			OnStarted:   a.setGameProc,
-			DetachAfter: detach,
 			MemoryMinMB: cfg.MemoryMinMB,
 			MemoryMaxMB: cfg.MemoryMaxMB,
 			Fullscreen:  cfg.Fullscreen,
-		}); err != nil {
-			a.setGameProc(nil)
+		}
+		var hidden application.Window
+		if cfg.CloseAfterLaunch {
+			opts.StartupGrace = 15 * time.Second
+			// Steam tracks the shortcut process, and Flatpak tracks its main
+			// process. Keep both alive until Java exits so the game's input
+			// layout stays active even after the launcher window disappears.
+			if runtime.GOOS == "linux" && (os.Getenv("FLATPAK_ID") != "" || os.Getenv("SteamGameId") != "" || os.Getenv("SteamAppId") != "") {
+				if w, ok := a.app.Window.GetByName("launcher"); ok {
+					opts.OnBackground = func() { hidden = w.Hide() }
+				}
+			}
+		}
+		defer a.setGameProc(nil)
+		if err := minecraft.Launch(p, opts); err != nil {
+			if hidden != nil {
+				hidden.Show().Focus()
+			}
 			return err
 		}
-		a.setGameProc(nil)
 		// Quit from a goroutine after the binding has returned: quitting
 		// while a binding is in flight deadlocks the macOS main thread.
 		if cfg.CloseAfterLaunch {

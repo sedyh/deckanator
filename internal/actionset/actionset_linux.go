@@ -45,7 +45,7 @@ func deviceName(fd int) string {
 func findVirtualPad() int {
 	paths, _ := filepath.Glob("/dev/input/event*")
 	for _, p := range paths {
-		fd, err := syscall.Open(p, syscall.O_RDONLY|syscall.O_NONBLOCK, 0)
+		fd, err := syscall.Open(p, syscall.O_RDONLY|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0)
 		if err != nil {
 			continue
 		}

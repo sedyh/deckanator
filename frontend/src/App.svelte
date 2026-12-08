@@ -18,7 +18,7 @@
   import { GlyphA, GlyphB, GlyphX, GlyphY, GlyphDPadH, GlyphDPadV, IconPlus } from './lib/icons.js'
   import { setupActions } from './lib/actions.js'
   import { startUpdateCheck, watchUpdates } from './lib/update.js'
-  import { destroy as destroyInput, consumeKey, getInputMode, onInputModeChange, getMirrorState, onMirrorState } from './lib/input.js'
+  import { destroy as destroyInput, consumeKey, getInputMode, onInputModeChange, getMirrorState, onMirrorState, setGamepadSuspended } from './lib/input.js'
 
   let profiles        = []
   let icons           = []
@@ -519,18 +519,26 @@
   }
 
   async function handleLaunch() {
-    if (!profile) return
+    if (!profile || launching) return
     error = ''
     launching = true
-    await SaveProfile({
-      ...profile,
-      loader,
-      mcVersion: selectedMC,
-      fabricLoaderVersion: hasLoaderVersion(loader) ? selectedLoaderVersion : ''
-    })
-    try { await Launch(profile.id) }
-    catch (e) { if (!stopRequested) error = String(e) }
-    finally { launching = false; stopRequested = false }
+    setGamepadSuspended(true)
+    try {
+      const current = profile
+      await SaveProfile({
+        ...current,
+        loader,
+        mcVersion: selectedMC,
+        fabricLoaderVersion: hasLoaderVersion(loader) ? selectedLoaderVersion : ''
+      })
+      await Launch(current.id)
+    } catch (e) {
+      if (!stopRequested) error = String(e)
+    } finally {
+      launching = false
+      stopRequested = false
+      setGamepadSuspended(false)
+    }
   }
 
   async function handleCreate() {

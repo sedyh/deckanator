@@ -48,6 +48,7 @@ func main() {
 	}
 
 	app.Window.NewWithOptions(application.WebviewWindowOptions{
+		Name:             "launcher",
 		Title:            "Deckanator",
 		Width:            1280,
 		Height:           800,

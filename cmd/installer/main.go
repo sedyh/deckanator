@@ -210,7 +210,9 @@ func buildShortcut(appID uint32, name, exe, startDir, iconPath, launchOptions st
 	n.set("ShortcutPath", newStr(""))
 	n.set("LaunchOptions", newStr(launchOptions))
 	n.set("IsHidden", newInt(0))
-	n.set("AllowDesktopConfig", newInt(1))
+	// Deckanator and Minecraft both use the game's controller layout. Steam's
+	// desktop fallback maps the triggers to mouse clicks in launcher windows.
+	n.set("AllowDesktopConfig", newInt(0))
 	n.set("AllowOverlay", newInt(1))
 	n.set("openvr", newInt(0))
 	n.set("Devkit", newInt(0))
@@ -271,10 +273,13 @@ func addToShortcuts(steamDir, userID, exeField, launchOptions, startDir, iconPat
 
 	var root *node
 	data, err := os.ReadFile(scPath)
-	if err != nil {
+	switch {
+	case os.IsNotExist(err):
 		root = newMap()
 		root.set("shortcuts", newMap())
-	} else {
+	case err != nil:
+		return err
+	default:
 		root = readVDF(data)
 		if root.sub["shortcuts"] == nil {
 			root.set("shortcuts", newMap())
@@ -282,9 +287,6 @@ func addToShortcuts(steamDir, userID, exeField, launchOptions, startDir, iconPat
 	}
 
 	shortcuts := root.sub["shortcuts"]
-
-	// Stop Steam before modifying shortcuts.vdf — otherwise Steam overwrites our changes on exit.
-	killSteam()
 
 	maxIdx := -1
 	newOrder := make([]string, 0, len(shortcuts.order))
@@ -362,29 +364,20 @@ func removeFromShortcuts(steamDir, userID string) error {
 // Preselecting the built-in "Gamepad" template keeps every button a
 // gamepad button. The selection is written under both the shortcut's
 // lowercased name and its appid (Steam matches non-Steam apps by
-// either), into every configset present: desktop mode reads
-// configset_controller_neptune.vdf while gaming mode reads the
-// Deck-serial one. Existing entries are left alone - they mean a
-// layout was already chosen.
+// either). The built-in Deck controller uses the Neptune and Deck-serial
+// configsets. Other controllers have their own templates and user layouts.
 const gamepadTemplate = "controller_neptune_gamepad_joystick.vdf"
 
 func selectControllerTemplate(steamDir, userID string, appID uint32) error {
 	dir := filepath.Join(steamDir, "steamapps", "common", "Steam Controller Configs", userID, "config")
-	files := map[string]bool{
-		filepath.Join(dir, "configset_controller_neptune.vdf"): true,
-	}
-	if matches, err := filepath.Glob(filepath.Join(dir, "configset_*.vdf")); err == nil {
-		for _, m := range matches {
-			files[m] = true
-		}
-	}
-	if serial := deckSerial(steamDir); serial != "" {
-		files[filepath.Join(dir, "configset_"+serial+".vdf")] = true
+	files := []string{filepath.Join(dir, "configset_controller_neptune.vdf")}
+	if serial := deckSerial(steamDir); serial != "" && filepath.Base(serial) == serial {
+		files = append(files, filepath.Join(dir, "configset_"+serial+".vdf"))
 	}
 
 	keys := []string{strings.ToLower(appName), fmt.Sprint(appID)}
 	var firstErr error
-	for path := range files {
+	for _, path := range files {
 		if err := patchConfigset(path, keys); err != nil && firstErr == nil {
 			firstErr = err
 		}
@@ -408,25 +401,28 @@ func patchConfigset(path string, keys []string) error {
 	s := "\"controller_config\"\n{\n}\n"
 	if data, err := os.ReadFile(path); err == nil {
 		s = string(data)
+	} else if !os.IsNotExist(err) {
+		return err
 	} else if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return err
 	}
-	changed := false
+	// Either alias can identify the shortcut. Adding a second alias with a
+	// different template can shadow a player's existing layout.
 	for _, key := range keys {
 		if strings.Contains(s, `"`+key+`"`) {
-			continue
+			return nil
 		}
-		i := strings.LastIndex(s, "}")
-		if i < 0 {
-			return fmt.Errorf("unexpected configset format in %s", path)
-		}
+	}
+	i := strings.LastIndex(s, "}")
+	if i < 0 {
+		return fmt.Errorf("unexpected configset format in %s", path)
+	}
+	var entries strings.Builder
+	for _, key := range keys {
 		entry := "\t\"" + key + "\"\n\t{\n\t\t\"template\"\t\t\"" + gamepadTemplate + "\"\n\t}\n"
-		s = s[:i] + entry + s[i:]
-		changed = true
+		entries.WriteString(entry)
 	}
-	if !changed {
-		return nil
-	}
+	s = s[:i] + entries.String() + s[i:]
 	return os.WriteFile(path, []byte(s), 0o644)
 }
 
@@ -616,6 +612,8 @@ func setupSteam(steamDir, userID, exeField, launchOptions, binPath, iconPath str
 	fmt.Printf("    user: %s\n", userID)
 
 	step(5, "Adding to Steam shortcuts...")
+	// Steam flushes its in-memory shortcuts on exit. Read the file after that.
+	killSteam()
 	if err := addToShortcuts(steamDir, userID, exeField, launchOptions, filepath.Dir(binPath), iconPath, appID); err != nil {
 		fmt.Fprintf(os.Stderr, "    warning: could not update shortcuts.vdf: %v\n", err)
 	} else {

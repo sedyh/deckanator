@@ -1,14 +1,51 @@
 package minecraft
 
 import (
+	"errors"
+	"io"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"deckanator/internal/profile"
 )
+
+func TestSteamSessionWaitsForMinecraft(t *testing.T) {
+	const child = "DECKANATOR_TEST_GAME_PROCESS"
+	if os.Getenv(child) == "1" {
+		_, _ = io.Copy(io.Discard, os.Stdin)
+		os.Exit(23)
+	}
+	for _, beforeGrace := range []bool{false, true} {
+		cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestSteamSessionWaitsForMinecraft$")
+		cmd.Env = append(os.Environ(), child+"=1")
+		input, err := cmd.StdinPipe()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := cmd.Start(); err != nil {
+			t.Fatal(err)
+		}
+		grace := time.Millisecond
+		if beforeGrace {
+			grace = time.Hour
+			_ = input.Close()
+		}
+		hidden := false
+		hung, detached, err := waitWithWatchdog(cmd, "", grace, func() {
+			hidden = true
+			_ = input.Close()
+		})
+		var exit *exec.ExitError
+		if hung || detached || hidden == beforeGrace || !errors.As(err, &exit) || exit.ExitCode() != 23 {
+			t.Fatalf("early exit %t: hidden=%t hung=%t detached=%t err=%v", beforeGrace, hidden, hung, detached, err)
+		}
+	}
+}
 
 func TestPreparedGameCommands(t *testing.T) {
 	const mc = "1.21.1"

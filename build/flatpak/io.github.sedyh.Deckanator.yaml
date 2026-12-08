@@ -11,6 +11,8 @@ finish-args:
   - --socket=wayland
   - --filesystem=home
   - --device=all
+  # SDL controller mods use udev properties to identify the game's input devices.
+  - --filesystem=/run/udev/data:ro
   # The in-app updater installs the downloaded bundle on the host via
   # flatpak-spawn --host.
   - --talk-name=org.freedesktop.Flatpak

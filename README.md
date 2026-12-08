@@ -34,6 +34,20 @@ The script will:
 
 Deckanator will appear in your Steam library after restart.
 
+### Controller layout
+
+The launcher uses **X** for Settings and **Y** for Mods. In Gaming Mode,
+the **Gamepad** template passes both sticks and analog triggers through to
+Minecraft. Set your in-game actions in Controlify or your controller mod.
+
+For a Steam shortcut created by an older installer, open Deckanator's
+**Properties → Controller** in Steam and turn off **Use Desktop Configuration
+in Launcher** once. If a custom layout sends mouse clicks on L2/R2, open the
+shortcut's **Controller Layout → Templates → Gamepad → Apply Layout**, or
+keep your layout and set both triggers' **Analog Output** to their respective
+triggers and remove the mouse click bindings. In-app updates preserve your
+Steam settings.
+
 To install a specific version:
 
 ```bash

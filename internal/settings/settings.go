@@ -11,10 +11,8 @@ import (
 
 // Settings holds user-tunable launcher behavior.
 type Settings struct {
-	// CloseAfterLaunch quits the launcher shortly after the game starts
-	// successfully (the Steam Deck flow). When off, the launcher stays
-	// open, waits for the game to exit and reports crashes whenever
-	// they happen.
+	// CloseAfterLaunch closes the launcher window after game startup.
+	// A Steam or Flatpak session keeps the process alive until Minecraft exits.
 	CloseAfterLaunch bool `json:"closeAfterLaunch"`
 	// MemoryMinMB sets the initial JVM heap (-Xms); zero keeps the JVM
 	// default.

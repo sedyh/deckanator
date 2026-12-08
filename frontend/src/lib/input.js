@@ -29,6 +29,7 @@
 //     generate their own repeats in the poll loop instead (works uniformly
 //     for held keys and held gamepad buttons).
 
+import { System } from '@wailsio/runtime'
 import { LogDebug } from '../../bindings/deckanator/internal/app.js'
 
 // WebKitGTK does not forward console.log to the terminal; diagnostics
@@ -72,6 +73,9 @@ let started = false
 let windowFocused = true
 let gamepadReady = false
 let gamepadReadyAt = 0
+let gamepadSuspended = false
+let resumePadOnFocus = false
+let swapFaceButtons = false
 
 // Stale-key eviction guards against lost keyups (Steam Input can drop
 // them), relying on OS autorepeat to refresh key activity. macOS breaks
@@ -297,7 +301,7 @@ function evalKeys(def) {
 }
 
 function safeGetGamepads() {
-  if (!gamepadReady) return null
+  if (gamepadSuspended || !gamepadReady) return null
   if (performance.now() - gamepadReadyAt < GAMEPAD_WARMUP_MS) return null
   try { return navigator.getGamepads ? navigator.getGamepads() : null }
   catch (err) { console.error('[input] getGamepads', err); return null }
@@ -324,15 +328,23 @@ function isMaskedGamepad(pads, gp) {
   return false
 }
 
-// On Linux the evdev -> libmanette -> WebKit chain swaps X/Y relative
-// to the standard gamepad layout (the BTN_NORTH/BTN_WEST confusion).
-// This hits every pad it surfaces - including Steam's virtual gamepad
-// in Deck gaming mode, whose id carries no Valve vendor marker - so the
-// swap is keyed on the platform, not the device.
-const SWAP_XY = /Linux/i.test(navigator.platform || navigator.userAgent)
+// WebKitGTK corrected its standard north/west button mapping in 2.54.3.
+// Flatpak can update WebKit independently of the launcher.
+function detectFaceButtonMapping() {
+  if (!System.IsLinux()) return
+  swapFaceButtons = null
+  System.Environment().then(({ PlatformInfo }) => {
+    const version = PlatformInfo?.['webkit2gtk-runtime'] || ''
+    const [major, minor, patch] = version.split('.').map(Number)
+    swapFaceButtons = major === 2 && (minor < 54 || (minor === 54 && patch < 3))
+  }).catch(() => { swapFaceButtons = false })
+}
 
-function padButtonIndex(index) {
-  if (SWAP_XY && (index === 2 || index === 3)) return 5 - index
+function padButtonIndex(pad, index) {
+  if (pad.mapping === 'standard' && (index === 2 || index === 3)) {
+    if (swapFaceButtons === null) return -1
+    if (swapFaceButtons) return 5 - index
+  }
   return index
 }
 
@@ -349,7 +361,7 @@ function evalGamepad(def, wasPressed) {
 
     for (const t of def.triggers) {
       if (t.type === 'button') {
-        const b = gp.buttons && gp.buttons[padButtonIndex(t.index)]
+        const b = gp.buttons && gp.buttons[padButtonIndex(gp, t.index)]
         if (b && b.pressed) {
           pressed = true
           if (b.value > strength) strength = b.value
@@ -437,8 +449,9 @@ function update() {
     // The blur event alone can't be trusted: the Steam overlay in
     // gaming mode may take input focus without one. Ask the document
     // directly every frame so overlay navigation doesn't leak in.
-    if (windowFocused && !document.hasFocus()) onWindowBlur()
-    else if (!windowFocused && document.hasFocus()) onWindowFocus()
+    const focused = !document.hidden && document.hasFocus()
+    if (windowFocused && !focused) onWindowBlur()
+    else if (!windowFocused && focused) onWindowFocus()
     if (windowFocused) {
       const now = performance.now()
       let anyGamepad = false
@@ -570,11 +583,29 @@ function onKeyUp(e) {
 }
 
 function onWindowFocus() {
+  if (document.hidden || !document.hasFocus()) return
   windowFocused = true
+  // When the launcher is kept open, switching back to it must also
+  // let the player use the controller to reach Stop.
+  if (resumePadOnFocus) setGamepadSuspended(false)
 }
 
 function onWindowBlur() {
   windowFocused = false
+  if (gamepadSuspended) resumePadOnFocus = true
+  clearPressedControls()
+}
+
+// Gamescope may leave the launcher focused while the JVM starts or exits.
+// Resume only after controls held in Minecraft have been released.
+export function setGamepadSuspended(suspended) {
+  if (gamepadSuspended === suspended) return
+  gamepadSuspended = suspended
+  resumePadOnFocus = false
+  clearPressedControls()
+}
+
+function clearPressedControls() {
   keyCodesDown.clear()
   keyKeysDown.clear()
   lastKeyActivity.clear()
@@ -641,6 +672,7 @@ function onGamepadDisconnected() {
 export function init() {
   if (started) return
   started = true
+  detectFaceButtonMapping()
   window.addEventListener('keydown', onKeyDown, true)
   window.addEventListener('keyup', onKeyUp, true)
   window.addEventListener('focus', onWindowFocus)
@@ -681,6 +713,8 @@ export function destroy() {
   keyKeysDown.clear()
   lastKeyActivity.clear()
   gamepadReady = false
+  gamepadSuspended = false
+  resumePadOnFocus = false
   windowFocused = true
   inputMode = DEFAULT_INPUT_MODE
   modeListeners.clear()

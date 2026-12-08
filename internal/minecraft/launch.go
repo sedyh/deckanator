@@ -29,10 +29,10 @@ type LaunchOptions struct {
 	// OnStarted is called with the game process right after it starts,
 	// letting the caller expose a kill switch for hung games.
 	OnStarted func(p *os.Process)
-	// DetachAfter, when positive, makes Launch return nil once the game
-	// has survived that long: the game keeps running on its own and the
-	// caller may quit the launcher. Zero waits for the game to exit.
-	DetachAfter time.Duration
+	// After StartupGrace, hide a supervised launcher's window via OnBackground
+	// or detach from the JVM if the launcher can exit. Zero waits in foreground.
+	StartupGrace time.Duration
+	OnBackground func()
 	// MemoryMinMB sets the initial JVM heap via -Xms; zero keeps the
 	// JVM default.
 	MemoryMinMB int
@@ -75,7 +75,7 @@ func Launch(p profile.Profile, opts LaunchOptions) error {
 	// a startup window) must surface its trace instead of the launcher
 	// quitting itself while the game is still booting.
 	started := time.Now()
-	hung, detached, waitErr := waitWithWatchdog(cmd, logPath, opts.DetachAfter)
+	hung, detached, waitErr := waitWithWatchdog(cmd, logPath, opts.StartupGrace, opts.OnBackground)
 	ran := time.Since(started)
 	if detached {
 		// The game inherited its own descriptor for the log file.
@@ -353,10 +353,8 @@ func filterJVMArgs(args []string) []string {
 // window a booting game logs constantly, so a long silence there means
 // it hung (e.g. a loader stuck on an error it can't display): the
 // process is killed and hung=true is returned. After the window the
-// game is assumed interactive and quiet logs are normal. A positive
-// detachAfter instead returns detached=true once the game has survived
-// that long, leaving it running.
-func waitWithWatchdog(cmd *exec.Cmd, logPath string, detachAfter time.Duration) (hung, detached bool, waitErr error) {
+// game is assumed interactive and quiet logs are normal.
+func waitWithWatchdog(cmd *exec.Cmd, logPath string, grace time.Duration, onBackground func()) (hung, detached bool, waitErr error) {
 	const (
 		startupWindow = 5 * time.Minute
 		stallLimit    = 90 * time.Second
@@ -365,11 +363,11 @@ func waitWithWatchdog(cmd *exec.Cmd, logPath string, detachAfter time.Duration) 
 	done := make(chan error, 1)
 	go func() { done <- cmd.Wait() }()
 
-	var detachC <-chan time.Time
-	if detachAfter > 0 {
-		t := time.NewTimer(detachAfter)
+	var startupC <-chan time.Time
+	if grace > 0 {
+		t := time.NewTimer(grace)
 		defer t.Stop()
-		detachC = t.C
+		startupC = t.C
 	}
 
 	deadline := time.Now().Add(startupWindow)
@@ -382,8 +380,14 @@ func waitWithWatchdog(cmd *exec.Cmd, logPath string, detachAfter time.Duration) 
 		select {
 		case err := <-done:
 			return false, false, err
-		case <-detachC:
-			return false, true, nil
+		case <-startupC:
+			if onBackground == nil {
+				return false, true, nil
+			}
+			onBackground()
+			// A game sitting in its menus can be silent for minutes. The
+			// startup watchdog has finished; Steam only needs us to wait.
+			return false, false, <-done
 		case <-ticker.C:
 			if time.Now().After(deadline) {
 				continue
