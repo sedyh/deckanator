@@ -183,7 +183,7 @@ func formatName(name string) string {
 		return "Quilt"
 	case "forge":
 		return "Forge"
-	case "neoforge":
+	case loaderNeoForge:
 		return "NeoForge"
 	case minecraftID:
 		return "Minecraft"

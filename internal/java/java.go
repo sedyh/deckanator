@@ -45,29 +45,39 @@ type runtimeFile struct {
 	Target string `json:"target,omitempty"`
 }
 
-// Ensure returns a path to a working java executable no older than
-// major (0 accepts any version). It tries the cached Mojang runtime
+// Runtime selects Java for a game. Some mod loaders inspect JDK classes and
+// require the major in Mojang's manifest, even when a newer JDK is installed.
+type Runtime struct {
+	ExactMajor bool
+}
+
+// Ensure returns a Java executable matching the requested major
+// (0 accepts any version). It tries the cached Mojang runtime
 // for component first, then any other cached Mojang runtime, then
 // system Java, and finally downloads the Mojang runtime for component.
-func Ensure(ctx context.Context, component string, major int, progress ProgressFunc) (string, error) {
+func (r Runtime) Ensure(ctx context.Context, component string, major int, progress ProgressFunc) (string, error) {
 	if component == "" {
 		component = "java-runtime-gamma"
 	}
-	if j := Find(component, major); j != "" {
+	if j := r.Find(component, major); j != "" {
 		return j, nil
 	}
-	return downloadMojang(ctx, component, progress)
+	j, err := downloadMojang(ctx, component, progress)
+	if err == nil && r.ExactMajor && !r.meets(j, major) {
+		return "", fmt.Errorf("downloaded runtime %s does not provide Java %d", component, major)
+	}
+	return j, err
 }
 
 // Find returns an installed, working runtime without fetching one.
-func Find(component string, major int) string {
-	if j := Cached(component); j != "" && meets(j, major) {
+func (r Runtime) Find(component string, major int) string {
+	if j := Cached(component); j != "" && r.meets(j, major) {
 		return j
 	}
-	if j := anyMojang(major); j != "" {
+	if j := r.anyMojang(major); j != "" {
 		return j
 	}
-	j, _ := findSystem(major)
+	j, _ := r.findSystem(major)
 	return j
 }
 
@@ -81,7 +91,7 @@ func Cached(component string) string {
 	return findBinary(dir)
 }
 
-func anyMojang(major int) string {
+func (r Runtime) anyMojang(major int) string {
 	entries, err := os.ReadDir(filepath.Join(config.GameDir(), "runtime"))
 	if err != nil {
 		return ""
@@ -91,42 +101,41 @@ func anyMojang(major int) string {
 			continue
 		}
 		j := findBinary(filepath.Join(config.GameDir(), "runtime", e.Name()))
-		if j != "" && meets(j, major) {
+		if j != "" && r.meets(j, major) {
 			return j
 		}
 	}
 	return ""
 }
 
-func findSystem(major int) (string, bool) {
+func (r Runtime) findSystem(major int) (string, bool) {
 	if home := os.Getenv("JAVA_HOME"); home != "" {
 		j := filepath.Join(home, "bin", "java")
-		if meets(j, major) {
+		if r.meets(j, major) {
 			return j, true
 		}
 	}
 	if runtime.GOOS == "darwin" {
 		if out, err := exec.Command("/usr/libexec/java_home").Output(); err == nil {
 			j := filepath.Join(strings.TrimSpace(string(out)), "bin", "java")
-			if meets(j, major) {
+			if r.meets(j, major) {
 				return j, true
 			}
 		}
 	}
 	for _, c := range platformPaths() {
-		if meets(c, major) {
+		if r.meets(c, major) {
 			return c, true
 		}
 	}
-	if path, err := exec.LookPath("java"); err == nil && meets(path, major) {
+	if path, err := exec.LookPath("java"); err == nil && r.meets(path, major) {
 		return path, true
 	}
 	return "", false
 }
 
-// meets reports whether the binary at path runs and is at least the
-// given major version. major 0 accepts any working Java.
-func meets(path string, major int) bool {
+// meets reports whether the binary at path runs and satisfies the version policy.
+func (r Runtime) meets(path string, major int) bool {
 	if path == "" {
 		return false
 	}
@@ -134,13 +143,18 @@ func meets(path string, major int) bool {
 		return false
 	}
 	out, err := exec.Command(path, "-version").CombinedOutput()
-	if err != nil || !strings.Contains(string(out), "version") {
+	return err == nil && r.accepts(string(out), major)
+}
+
+func (r Runtime) accepts(output string, major int) bool {
+	if !strings.Contains(output, "version") {
 		return false
 	}
 	if major == 0 {
 		return true
 	}
-	return parseMajor(string(out)) >= major
+	actual := parseMajor(output)
+	return actual == major || (!r.ExactMajor && actual > major)
 }
 
 var versionRe = regexp.MustCompile(`version "([0-9]+)(?:\.([0-9]+))?`)

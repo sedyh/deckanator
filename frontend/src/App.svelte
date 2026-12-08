@@ -113,30 +113,30 @@
     }).catch(() => {})
   }
 
-  const FABRIC_LIKE = ['fabric', 'quilt']
+  const hasLoaderVersion = value => Boolean(value) && value !== 'vanilla'
 
   let loader              = 'vanilla'
   let mcVersions          = []
   let loaderGameSets      = {}  // loader -> Set of supported game versions
-  let fabricVersions      = []  // loader versions of the current fabric-like loader
+  let loaderVersions      = []
   let selectedMC          = ''
-  let selectedFabric      = ''  // selected loader version
+  let selectedLoaderVersion = ''
+  let selectionRevision   = 0
   let selectedJava        = ''
 
   function filterMC(list, l, sets) {
-    const set = FABRIC_LIKE.includes(l) ? sets[l] : null
-    return set && set.size > 0 ? list.filter(v => set.has(v.id)) : list
+    return hasLoaderVersion(l) ? list.filter(v => sets[l]?.has(v.id)) : list
   }
 
   $: filteredMCVersions = filterMC(mcVersions, loader, loaderGameSets)
 
   async function ensureGameSet(l) {
-    if (!FABRIC_LIKE.includes(l) || loaderGameSets[l]) return
+    if (!hasLoaderVersion(l) || loaderGameSets[l]) return
     try {
       const gv = await GetLoaderGameVersions(l)
       loaderGameSets = { ...loaderGameSets, [l]: new Set(gv) }
-    } catch {
-      loaderGameSets = { ...loaderGameSets, [l]: new Set() }
+    } catch (e) {
+      if (loader === l) error = String(e)
     }
   }
 
@@ -317,16 +317,20 @@
   }
 
   async function syncProfile(p) {
+    const revision = ++selectionRevision
     loader = p.loader || 'vanilla'
+    selectedLoaderVersion = p.fabricLoaderVersion || ''
     await ensureGameSet(loader)
+    if (revision !== selectionRevision) return
     const mc  = p.mcVersion || filterMC(mcVersions, loader, loaderGameSets)[0]?.id || ''
-    let fab = p.fabricLoaderVersion || ''
-    if (!fab && FABRIC_LIKE.includes(loader) && mc) {
+    let version = p.fabricLoaderVersion || ''
+    if (!version && hasLoaderVersion(loader) && mc) {
       // Saved loader version lost: recover it from the versions dir.
-      try { fab = await InstalledLoaderVersion(loader, mc) } catch { fab = '' }
+      try { version = await InstalledLoaderVersion(loader, mc) } catch { version = '' }
+      if (revision !== selectionRevision) return
     }
     selectedMC = mc
-    if (mc) await loadLoaderVersions(mc, fab)
+    await loadLoaderVersions(mc, version)
     if (!installing && p.mcVersion) await checkInstalled()
   }
 
@@ -376,30 +380,39 @@
     error = ''
     try {
       mcVersions = await GetVanillaVersions()
+      const revision = selectionRevision
       await ensureGameSet(loader)
+      if (revision !== selectionRevision) return
 
       if (!selectedMC) {
         selectedMC = filterMC(mcVersions, loader, loaderGameSets)[0]?.id ?? ''
       }
 
-      if (FABRIC_LIKE.includes(loader)) await loadLoaderVersions(selectedMC)
+      if (hasLoaderVersion(loader)) {
+        const saved = profile?.loader === loader && profile.mcVersion === selectedMC ? profile.fabricLoaderVersion : ''
+        await loadLoaderVersions(selectedMC, saved || selectedLoaderVersion)
+      }
       await checkInstalled()
     } catch (e) { error = String(e) }
   }
 
   async function loadLoaderVersions(mcVersion, preferred = '') {
-    // Use the newly selected loader even before the next Svelte update.
-    if (!FABRIC_LIKE.includes(loader) || !mcVersion) {
-      fabricVersions = []
-      selectedFabric = ''
+    const revision = selectionRevision
+    loaderVersions = []
+    selectedLoaderVersion = preferred
+    if (!hasLoaderVersion(loader) || !mcVersion) {
+      selectedLoaderVersion = ''
       return
     }
     let versions = []
-    try { versions = await GetLoaderVersions(loader, mcVersion) } catch { versions = [] }
-    fabricVersions = versions
+    try { versions = await GetLoaderVersions(loader, mcVersion) || [] } catch (e) {
+      if (revision === selectionRevision && !preferred) error = String(e)
+    }
+    if (revision !== selectionRevision || mcVersion !== selectedMC) return
+    loaderVersions = versions
     // The profile's saved version always wins: it's what is actually on
     // disk, even if the meta list is unavailable or no longer lists it.
-    selectedFabric = preferred || versions[0]?.version || ''
+    selectedLoaderVersion = preferred || versions[0]?.version || ''
   }
 
   async function checkInstalled() {
@@ -413,7 +426,7 @@
     }
     checkingInstall = true
     try {
-      const ready = await IsInstalled(loader, selectedMC, FABRIC_LIKE.includes(loader) ? selectedFabric : '')
+      const ready = await IsInstalled(loader, selectedMC, hasLoaderVersion(loader) ? selectedLoaderVersion : '')
       if (request === installCheck && profile?.id === id) {
         installed = ready
         installedMap = { ...installedMap, [id]: ready }
@@ -427,7 +440,7 @@
     const checks = new Map()
     const results = await Promise.all(profiles.map(async p => {
       if (!p.mcVersion) return [p.id, false]
-      const target = [p.loader, p.mcVersion, FABRIC_LIKE.includes(p.loader) ? p.fabricLoaderVersion || '' : '']
+      const target = [p.loader, p.mcVersion, hasLoaderVersion(p.loader) ? p.fabricLoaderVersion || '' : '']
       const key = JSON.stringify(target)
       if (!checks.has(key)) checks.set(key, IsInstalled(...target))
       return [p.id, await checks.get(key)]
@@ -437,12 +450,20 @@
 
   async function onVersionChange(e) {
     const field = e?.detail?.field
+    const revision = ++selectionRevision
+    if (field === 'loader' || field === 'mc') {
+      selectedLoaderVersion = ''
+      loaderVersions = []
+      installed = false
+      ++installCheck
+    }
     if (field === 'loader') {
       await ensureGameSet(loader)
+      if (revision !== selectionRevision) return
       const list = filterMC(mcVersions, loader, loaderGameSets)
       if (!list.find(v => v.id === selectedMC)) selectedMC = list[0]?.id ?? ''
       await loadLoaderVersions(selectedMC)
-    } else if (field === 'mc' && FABRIC_LIKE.includes(loader)) {
+    } else if (field === 'mc' && hasLoaderVersion(loader)) {
       await loadLoaderVersions(selectedMC)
     }
     await checkInstalled()
@@ -451,7 +472,7 @@
   async function saveModTarget(id, activeLoader, game, loaderVersion) {
     const current = profiles.find(p => p.id === id)
     if (!current) throw new Error('This profile no longer exists')
-    const version = FABRIC_LIKE.includes(activeLoader) ? loaderVersion : ''
+    const version = hasLoaderVersion(activeLoader) ? loaderVersion : ''
     if (current.loader === activeLoader && current.mcVersion === game && (current.fabricLoaderVersion || '') === version) return
     const saved = { ...current, loader: activeLoader, mcVersion: game, fabricLoaderVersion: version }
     await SaveProfile(saved)
@@ -464,7 +485,7 @@
       ...profile,
       loader,
       mcVersion: selectedMC,
-      fabricLoaderVersion: FABRIC_LIKE.includes(loader) ? selectedFabric : ''
+      fabricLoaderVersion: hasLoaderVersion(loader) ? selectedLoaderVersion : ''
     }
     const installId = saved.id
     const java = selectedJava
@@ -505,7 +526,7 @@
       ...profile,
       loader,
       mcVersion: selectedMC,
-      fabricLoaderVersion: FABRIC_LIKE.includes(loader) ? selectedFabric : ''
+      fabricLoaderVersion: hasLoaderVersion(loader) ? selectedLoaderVersion : ''
     })
     try { await Launch(profile.id) }
     catch (e) { if (!stopRequested) error = String(e) }
@@ -568,7 +589,7 @@
     if (!locked) {
       items.push({ idx: 1, focus: () => versionSelRef?.focusLoader() })
       items.push({ idx: 2, focus: () => versionSelRef?.focusMC() })
-      if (FABRIC_LIKE.includes(loader)) items.push({ idx: 3, focus: () => versionSelRef?.focusFabric() })
+      if (hasLoaderVersion(loader)) items.push({ idx: 3, focus: () => versionSelRef?.focusLoaderVersion() })
       items.push({ idx: 4, focus: () => versionSelRef?.focusJava() })
     }
     items.push({ idx: 5, focus: () => actionBtnRef?.focus() })
@@ -608,7 +629,7 @@
       const field = versionSelRef.fieldOfNode(t)
       if (field === 'loader') idx = 1
       else if (field === 'mc') idx = 2
-      else if (field === 'fabric') idx = 3
+      else if (field === 'loaderVersion') idx = 3
       else if (field === 'java') idx = 4
     }
     if (idx === -1 && actionBtnRef?.containsNode(t)) idx = 5
@@ -821,7 +842,7 @@
   {/if}
 
   {#if modsOpen && profile}
-    <ModsScreen {profile} {loader} mcVersion={selectedMC} loaderVersion={selectedFabric} {saveModTarget} mcInstalled={installed && !checkingInstall} onClose={() => {
+    <ModsScreen {profile} {loader} mcVersion={selectedMC} loaderVersion={selectedLoaderVersion} {saveModTarget} mcInstalled={installed && !checkingInstall} onClose={() => {
       modsOpen = false
       tick().then(() => {
         if (lastFocus.mode === 'action') {
@@ -878,8 +899,8 @@
           bind:loader
           mcVersions={filteredMCVersions}
           bind:selectedMC
-          {fabricVersions}
-          bind:selectedFabric
+          {loaderVersions}
+          bind:selectedLoaderVersion
           bind:selectedJava
           locked={installed || installing}
           disabled={!profile}
@@ -894,7 +915,7 @@
           {installing}
           {launching}
           {progress}
-          disabled={!profile || !selectedMC || (FABRIC_LIKE.includes(loader) && !selectedFabric) || (!!activeInstallId && !installing)}
+          disabled={!profile || !selectedMC || (hasLoaderVersion(loader) && !selectedLoaderVersion) || (!!activeInstallId && !installing)}
           on:install={handleInstall}
           on:launch={handleLaunch}
           on:stop={handleStop}

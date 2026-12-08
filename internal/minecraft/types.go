@@ -1,6 +1,4 @@
-// Package minecraft implements the parts of the vanilla and Fabric
-// launcher protocols that the UI needs: version metadata, installation,
-// and launch.
+// Package minecraft installs and launches Minecraft clients and their mod loaders.
 package minecraft
 
 import "deckanator/internal/download"
@@ -98,19 +96,21 @@ type AssetObject struct {
 	Size int64  `json:"size"`
 }
 
-// FabricLoaderVersion is a single Fabric loader version.
-type FabricLoaderVersion struct {
+// LoaderVersion is a selectable build for a game version.
+type LoaderVersion struct {
 	Version string `json:"version"`
 	Stable  bool   `json:"stable"`
 }
 
-// FabricProfile is a version-manifest-shaped document returned by the
-// Fabric meta API for a concrete (mcVersion, loaderVersion) pair.
-type FabricProfile struct {
-	ID        string     `json:"id"`
-	MainClass string     `json:"mainClass"`
-	Libraries []Library  `json:"libraries"`
-	Arguments *Arguments `json:"arguments,omitempty"`
+// LoaderProfile extends the vanilla manifest. InstallerFiles are additional
+// files produced by the NeoForge installer, including the patched client.
+type LoaderProfile struct {
+	ID             string        `json:"id"`
+	InheritsFrom   string        `json:"inheritsFrom,omitempty"`
+	MainClass      string        `json:"mainClass"`
+	Libraries      []Library     `json:"libraries"`
+	Arguments      *Arguments    `json:"arguments,omitempty"`
+	InstallerFiles []LibraryFile `json:"deckanatorInstallerFiles,omitempty"`
 }
 
 // ProgressFunc is how long-running operations report progress.

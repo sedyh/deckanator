@@ -17,6 +17,7 @@ import (
 	"deckanator/internal/config"
 	"deckanator/internal/download"
 	"deckanator/internal/maven"
+	"deckanator/internal/profile"
 )
 
 const ruleAllow = "allow"
@@ -44,22 +45,17 @@ func installedAt(dir, loader, mcVersion, loaderVersion string, findJava func(str
 	libDir := filepath.Join(dir, "libraries")
 	vanilla := FilterLibraries(details.Libraries)
 	files := libraryFiles(vanilla, libDir)
-	if IsFabricLike(loader) {
-		if loaderVersion == "" {
-			loaderVersion = installedLoaderVersion(dir, loader, mcVersion)
+	child, err := readInstalledLoader(dir, loader, mcVersion, loaderVersion)
+	if err != nil {
+		return false
+	}
+	if child.profile != nil {
+		targetDir = filepath.Dir(child.manifestPath)
+		manifests = append(manifests, child.manifestPath)
+		files = append(files, libraryFiles(FilterLibraries(child.profile.Libraries), child.libDir)...)
+		for _, file := range child.profile.InstallerFiles {
+			files = append(files, gameFile{filepath.Join(child.libDir, file.Path), file.Artifact})
 		}
-		if loaderVersion == "" {
-			return false
-		}
-		id := loaderProfileID(loader, mcVersion, loaderVersion)
-		targetDir = filepath.Join(dir, "versions", id)
-		path := filepath.Join(targetDir, id+".json")
-		inherited, err := loadFabricProfileFile(path)
-		if err != nil || inherited.MainClass == "" {
-			return false
-		}
-		manifests = append(manifests, path)
-		files = append(files, libraryFiles(FilterLibraries(inherited.Libraries), libDir)...)
 	}
 	marker := filepath.Join(targetDir, ".deckanator-verified")
 	verified := lastVerification(marker, manifests)
@@ -110,6 +106,17 @@ func Install(
 	ctx context.Context, loader, mcVersion, loaderVersion, javaComponent string,
 	ensureJava func(string, int, ProgressFunc) (string, error), progress ProgressFunc,
 ) error {
+	if loader != "" && loader != "vanilla" && !HasLoaderVersion(loader) {
+		return fmt.Errorf("unsupported loader %q", loader)
+	}
+	var installer download.Artifact
+	if loader == NeoForge {
+		var err error
+		installer, err = neoForgeInstaller(ctx, mcVersion, loaderVersion)
+		if err != nil {
+			return fmt.Errorf("NeoForge: %w", err)
+		}
+	}
 	dir := config.GameDir()
 	progress("Fetching versions", 2, 100)
 	manifest, err := fetchManifest(ctx)
@@ -169,7 +176,7 @@ func Install(
 		return err
 	}
 
-	var loaderProfile *FabricProfile
+	var loaderProfile *LoaderProfile
 	if IsFabricLike(loader) {
 		progress("Fetching loader profile", 90, 100)
 		loaderProfile, err = fetchLoaderProfile(ctx, loader, mcVersion, loaderVersion)
@@ -182,12 +189,23 @@ func Install(
 	}
 	progress("Checking Java", 93, 100)
 	component, major := details.javaRequirement(javaComponent)
-	if _, err := ensureJava(component, major, func(stage string, cur, total int) {
+	java, err := ensureJava(component, major, func(stage string, cur, total int) {
 		if total > 0 {
-			progress(stage, 93+cur*6/total, 100)
+			end := 99
+			if loader == NeoForge {
+				end = 94
+			}
+			progress(stage, 93+cur*(end-93)/total, 100)
 		}
-	}); err != nil {
+	})
+	if err != nil {
 		return fmt.Errorf("java: %w", err)
+	}
+	if loader == NeoForge {
+		loaderProfile, err = installNeoForge(ctx, dir, mcVersion, loaderVersion, java, installer, progress)
+		if err != nil {
+			return err
+		}
 	}
 	if err := ctx.Err(); err != nil {
 		return err
@@ -197,7 +215,7 @@ func Install(
 		return err
 	}
 	if loaderProfile != nil {
-		if err := saveManifest(dir, loaderProfileID(loader, mcVersion, loaderVersion), loaderProfile); err != nil {
+		if err := saveManifest(dir, profile.LoaderID(loader, mcVersion, loaderVersion), loaderProfile); err != nil {
 			return err
 		}
 	}
@@ -388,10 +406,46 @@ func shouldInclude(lib Library) bool {
 	return allowed
 }
 
-// loaderProfileID returns the canonical launcher version ID used by
-// fabric-like loaders: "<loader>-loader-<loaderVersion>-<mcVersion>".
-func loaderProfileID(loader, mcVersion, loaderVersion string) string {
-	return fmt.Sprintf("%s-loader-%s-%s", loader, loaderVersion, mcVersion)
+type loaderInstallation struct {
+	profile              *LoaderProfile
+	manifestPath, libDir string
+}
+
+func readInstalledLoader(dir, loader, game, version string) (loaderInstallation, error) {
+	child := loaderInstallation{libDir: filepath.Join(dir, "libraries")}
+	if loader == "" || loader == "vanilla" {
+		return child, nil
+	}
+	if !HasLoaderVersion(loader) {
+		return child, fmt.Errorf("unsupported loader %q", loader)
+	}
+	if version == "" {
+		version = installedLoaderVersion(dir, loader, game)
+	}
+	if version == "" {
+		return child, fmt.Errorf("%s loader not installed for %s", loader, game)
+	}
+	if !versionIDIsLocal(version) || !versionIDIsLocal(game) {
+		return child, fmt.Errorf("invalid %s profile version", loader)
+	}
+	id := profile.LoaderID(loader, game, version)
+	root := filepath.Join(dir, "versions", id)
+	child.manifestPath = filepath.Join(root, id+".json")
+	p, err := loadLoaderProfileFile(child.manifestPath)
+	if err != nil {
+		return child, fmt.Errorf("%s manifest: %w", loader, err)
+	}
+	if p.MainClass == "" || (p.InheritsFrom != "" && p.InheritsFrom != game) {
+		return child, fmt.Errorf("invalid %s launch profile for Minecraft %s", loader, game)
+	}
+	if loader == NeoForge {
+		if p.InheritsFrom == "" || len(p.InstallerFiles) == 0 {
+			return child, fmt.Errorf("incomplete NeoForge installation for Minecraft %s", game)
+		}
+		child.libDir = filepath.Join(root, "libraries")
+	}
+	child.profile = p
+	return child, nil
 }
 
 // InstalledLoaderVersion detects the loader version installed for
@@ -411,6 +465,9 @@ func installedLoaderVersion(dir, loader, mcVersion string) string {
 	for _, e := range entries {
 		name := e.Name()
 		if e.IsDir() && strings.HasPrefix(name, prefix) && strings.HasSuffix(name, suffix) {
+			if _, err := os.Stat(filepath.Join(dir, "versions", name, name+".json")); err != nil {
+				continue
+			}
 			return strings.TrimSuffix(strings.TrimPrefix(name, prefix), suffix)
 		}
 	}

@@ -231,7 +231,7 @@ func (in *installer) finish(chosen map[string]selection) error {
 			return err
 		}
 	}
-	if err := inspectProfile(in.target, plan.jars, in.jars, hasFabricOverrides(in.id), owners); err != nil {
+	if err := inspectProfile(in.id, in.target, plan.jars, in.jars, owners); err != nil {
 		return err
 	}
 	if err := in.ctx.Err(); err != nil {

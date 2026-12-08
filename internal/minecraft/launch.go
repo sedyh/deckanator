@@ -129,21 +129,10 @@ func prepareCommand(dir string, p profile.Profile, opts LaunchOptions) (*exec.Cm
 		return nil, err
 	}
 
-	var inherited *FabricProfile
-	if IsFabricLike(p.Loader) {
-		if p.FabricLoaderVersion == "" {
-			p.FabricLoaderVersion = installedLoaderVersion(dir, p.Loader, mcVersion)
-		}
-		if p.FabricLoaderVersion == "" {
-			return nil, fmt.Errorf("%s loader not installed for %s", p.Loader, mcVersion)
-		}
-		id := loaderProfileID(p.Loader, mcVersion, p.FabricLoaderVersion)
-		inherited, err = loadFabricProfileFile(filepath.Join(dir, "versions", id, id+".json"))
-		if err != nil {
-			return nil, fmt.Errorf("%s json: %w", p.Loader, err)
-		}
+	child, err := readInstalledLoader(dir, p.Loader, mcVersion, p.LoaderVersion)
+	if err != nil {
+		return nil, err
 	}
-
 	libDir := filepath.Join(dir, "libraries")
 	nativesDir := filepath.Join(dir, "versions", mcVersion, "natives")
 	gameDir := filepath.Join(dir, "profiles", p.ID)
@@ -154,10 +143,10 @@ func prepareCommand(dir string, p profile.Profile, opts LaunchOptions) (*exec.Cm
 	}
 
 	var extra []Library
-	if inherited != nil {
-		extra = inherited.Libraries
+	if child.profile != nil {
+		extra = child.profile.Libraries
 	}
-	classpath := buildClasspath(append(FilterLibraries(extra), FilterLibraries(vanilla.Libraries)...), libDir, filepath.Join(dir, "versions", mcVersion, mcVersion+".jar"))
+	classpath := buildClasspath(extra, child.libDir, vanilla.Libraries, libDir, filepath.Join(dir, "versions", mcVersion, mcVersion+".jar"))
 
 	playerName := p.PlayerName
 	if playerName == "" {
@@ -165,24 +154,26 @@ func prepareCommand(dir string, p profile.Profile, opts LaunchOptions) (*exec.Cm
 	}
 
 	vars := map[string]string{
-		"auth_player_name":  playerName,
-		"version_name":      mcVersion,
-		"game_directory":    gameDir,
-		"assets_root":       assetsDir,
-		"assets_index_name": vanilla.AssetIndex.ID,
-		"auth_uuid":         "00000000-0000-0000-0000-000000000000",
-		"auth_access_token": "0",
-		"clientid":          "",
-		"auth_xuid":         "",
-		"user_type":         "legacy",
-		"version_type":      "release",
-		"natives_directory": nativesDir,
-		"launcher_name":     "deckanator",
-		"launcher_version":  "1.0",
-		"classpath":         classpath,
+		"auth_player_name":    playerName,
+		"version_name":        mcVersion,
+		"game_directory":      gameDir,
+		"assets_root":         assetsDir,
+		"assets_index_name":   vanilla.AssetIndex.ID,
+		"auth_uuid":           "00000000-0000-0000-0000-000000000000",
+		"auth_access_token":   "0",
+		"clientid":            "",
+		"auth_xuid":           "",
+		"user_type":           "legacy",
+		"version_type":        "release",
+		"natives_directory":   nativesDir,
+		"launcher_name":       "deckanator",
+		"launcher_version":    "1.0",
+		"classpath":           classpath,
+		"library_directory":   child.libDir,
+		"classpath_separator": string(os.PathListSeparator),
 	}
 
-	args := assembleArgs(p.Loader, opts, vanilla, inherited, vars)
+	args := assembleArgs(p.Loader, opts, vanilla, child.profile, vars)
 	cmd := exec.Command(java, args...)
 	cmd.Dir = gameDir
 	return cmd, nil
@@ -197,7 +188,7 @@ var benignChainRe = regexp.MustCompile(`RealmsServiceException|InvalidCredential
 // the launcher's own additions (heap cap, fullscreen, and suppression
 // of the fabric-like loaders' Swing error dialog so crashes surface
 // only through our error panel).
-func assembleArgs(loader string, opts LaunchOptions, vanilla *VersionDetails, inherited *FabricProfile, vars map[string]string) []string {
+func assembleArgs(loader string, opts LaunchOptions, vanilla *VersionDetails, inherited *LoaderProfile, vars map[string]string) []string {
 	jvmArgs, gameArgs := buildArgs(vanilla, vars)
 	mainClass := vanilla.MainClass
 	if inherited != nil {
@@ -243,26 +234,30 @@ func buildArgs(v *VersionDetails, vars map[string]string) (jvm, game []string) {
 	return jvm, game
 }
 
-func buildClasspath(libs []Library, libDir, clientJar string) string {
-	parts := make([]string, 0, len(libs)+1)
-	seen := make(map[string]bool, len(libs))
-	for _, lib := range libs {
-		file, ok := libraryFile(lib, libDir)
-		if !ok {
-			continue
-		}
-		// Child manifests take precedence for the same Maven artifact and classifier.
-		key := file.path
-		coords := strings.SplitN(lib.Name, ":", 4)
-		if len(coords) >= 3 {
-			coords[2] = ""
-			key = strings.Join(coords, ":")
-		}
-		if !seen[key] {
-			seen[key] = true
-			parts = append(parts, file.path)
+func buildClasspath(child []Library, childDir string, base []Library, baseDir, clientJar string) string {
+	parts := make([]string, 0, len(child)+len(base)+1)
+	seen := make(map[string]bool)
+	add := func(libs []Library, libDir string) {
+		for _, lib := range FilterLibraries(libs) {
+			file, ok := libraryFile(lib, libDir)
+			if !ok {
+				continue
+			}
+			// Child manifests take precedence for the same Maven artifact and classifier.
+			key := file.path
+			coords := strings.SplitN(lib.Name, ":", 4)
+			if len(coords) >= 3 {
+				coords[2] = ""
+				key = strings.Join(coords, ":")
+			}
+			if !seen[key] {
+				seen[key] = true
+				parts = append(parts, file.path)
+			}
 		}
 	}
+	add(child, childDir)
+	add(base, baseDir)
 	return strings.Join(append(parts, clientJar), string(os.PathListSeparator))
 }
 
@@ -515,11 +510,11 @@ func loadVersionDetailsFile(path string) (*VersionDetails, error) {
 	return &d, json.Unmarshal(data, &d)
 }
 
-func loadFabricProfileFile(path string) (*FabricProfile, error) {
+func loadLoaderProfileFile(path string) (*LoaderProfile, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
 		return nil, err
 	}
-	var p FabricProfile
+	var p LoaderProfile
 	return &p, json.Unmarshal(data, &p)
 }

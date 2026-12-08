@@ -277,8 +277,11 @@ func cachedJar(path string, cache map[string]jarMods) (jarMods, error) {
 	return info, err
 }
 
-func inspectProfile(t Target, paths map[string]string, cache map[string]jarMods, overrides bool, owners map[string]string) error {
-	if t.Loader != loaderFabric && t.Loader != loaderQuilt || overrides {
+func inspectProfile(profileID string, t Target, paths map[string]string, cache map[string]jarMods, owners map[string]string) error {
+	if t.Loader == loaderNeoForge {
+		return inspectNeoForgeProfile(profileID, t, paths, owners)
+	}
+	if t.Loader != loaderFabric && t.Loader != loaderQuilt || hasFabricOverrides(profileID) {
 		return nil
 	}
 	providers := map[string][]string{minecraftID: {t.Game}}
@@ -391,7 +394,7 @@ func CheckProfile(profileID string, t Target) error {
 	if err != nil {
 		return err
 	}
-	if err := inspectProfile(t, files, map[string]jarMods{}, hasFabricOverrides(profileID), nil); err != nil {
+	if err := inspectProfile(profileID, t, files, map[string]jarMods{}, nil); err != nil {
 		return err
 	}
 	return checkInstalledRecords(profileID)

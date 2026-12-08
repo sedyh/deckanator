@@ -5,41 +5,41 @@
   export let loader = 'vanilla'
   export let mcVersions = []
   export let selectedMC = ''
-  export let fabricVersions = []
-  export let selectedFabric = ''
+  export let loaderVersions = []
+  export let selectedLoaderVersion = ''
   export let selectedJava = ''
   export let locked = false
   export let disabled = false
 
   const dispatch = createEventDispatcher()
 
-  let loaderSel, mcSel, fabricSel, javaSel
+  let loaderSel, mcSel, loaderVersionSel, javaSel
 
   const loaderOptions = [
     { value: 'vanilla', label: 'Vanilla' },
     { value: 'fabric',  label: 'Fabric' },
     { value: 'quilt',   label: 'Quilt' },
+    { value: 'neoforge', label: 'NeoForge' },
   ]
 
   $: loaderLabel = loaderOptions.find(o => o.value === loader)?.label ?? loader
-  $: loaderVersionLabel = loader === 'quilt' ? 'Quilt' : 'Fabric'
 
   export function focusLoader() { loaderSel?.focus() }
   export function focusMC()     { mcSel?.focus() }
-  export function focusFabric() { fabricSel?.focus() }
+  export function focusLoaderVersion() { loaderVersionSel?.focus() }
   export function focusJava()   { javaSel?.focus() }
 
   export function fieldOfNode(n) {
     if (loaderSel?.containsNode(n)) return 'loader'
     if (mcSel?.containsNode(n))     return 'mc'
-    if (fabricSel?.containsNode(n)) return 'fabric'
+    if (loaderVersionSel?.containsNode(n)) return 'loaderVersion'
     if (javaSel?.containsNode(n))   return 'java'
     return null
   }
 
   $: mcOptions     = mcVersions.map(v => ({ value: v.id, label: v.id }))
-  $: fabricOptions = fabricVersions.map(v => ({ value: v.version, label: v.version }))
-  $: javaOptions   = javaOptionsForMC(selectedMC)
+  $: loaderVersionOptions = loaderVersions.map(v => ({ value: v.version, label: v.version }))
+  $: javaOptions   = javaOptionsForMC(selectedMC, loader)
 
   $: {
     if (javaOptions.length > 0 && !javaOptions.find(o => o.value === selectedJava)) {
@@ -49,7 +49,7 @@
 
   $: javaLabel = javaOptions.find(o => o.value === selectedJava)?.label ?? selectedJava
 
-  function javaOptionsForMC(id) {
+  function javaOptionsForMC(id, activeLoader) {
     if (!id) return []
     const parts = id.split('.')
     const major = parseInt(parts[0] || '0')
@@ -60,13 +60,15 @@
       { value: 'java-runtime-delta', label: 'Java 21' }
     ]
     const minor = parseInt(parts[1] || '0')
-    if (minor >= 21) return [
+    const patch = parseInt(parts[2] || '0')
+    if (minor >= 21 || (minor === 20 && patch >= 5)) return [
       { value: 'java-runtime-delta', label: 'Java 21' }
     ]
-    if (minor >= 18) return [
-      { value: 'java-runtime-gamma', label: 'Java 17' },
-      { value: 'java-runtime-delta', label: 'Java 21' }
-    ]
+    if (minor >= 18) {
+      const java17 = { value: 'java-runtime-gamma', label: 'Java 17' }
+      if (activeLoader === 'neoforge') return [java17]
+      return [java17, { value: 'java-runtime-delta', label: 'Java 21' }]
+    }
     if (minor === 17) return [
       { value: 'java-runtime-alpha', label: 'Java 16' },
       { value: 'java-runtime-gamma', label: 'Java 17' }
@@ -76,7 +78,7 @@
 
   function onLoaderChange(e) { loader         = e.detail; dispatch('change', { field: 'loader' }) }
   function onMCChange(e)     { selectedMC     = e.detail; dispatch('change', { field: 'mc' }) }
-  function onFabricChange(e) { selectedFabric = e.detail; dispatch('change', { field: 'fabric' }) }
+  function onLoaderVersionChange(e) { selectedLoaderVersion = e.detail; dispatch('change', { field: 'loaderVersion' }) }
   function onJavaChange(e)   { selectedJava   = e.detail; dispatch('change', { field: 'java' }) }
 </script>
 
@@ -113,16 +115,16 @@
 
   {#if loader !== 'vanilla'}
     <div class="row">
-      <span class="row-label">{loaderVersionLabel}</span>
+      <span class="row-label">{loaderLabel}</span>
       {#if locked}
-        <span class="val-locked">{selectedFabric || '—'}</span>
+        <span class="val-locked">{selectedLoaderVersion || '—'}</span>
       {:else}
         <SteamSelect
-          bind:this={fabricSel}
-          value={selectedFabric}
-          options={fabricOptions}
-          disabled={disabled || fabricVersions.length === 0}
-          on:change={onFabricChange}
+          bind:this={loaderVersionSel}
+          value={selectedLoaderVersion}
+          options={loaderVersionOptions}
+          disabled={disabled || loaderVersions.length === 0}
+          on:change={onLoaderVersionChange}
         />
       {/if}
     </div>

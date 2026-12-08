@@ -98,6 +98,16 @@ func fileSHA1(path string) (_ string, e error) {
 	return hex.EncodeToString(hash.Sum(nil)), nil
 }
 
+// LocalArtifact records integrity information for an installer-generated file.
+func LocalArtifact(path string) (Artifact, error) {
+	info, err := os.Stat(path)
+	if err != nil {
+		return Artifact{}, err
+	}
+	digest, err := fileSHA1(path)
+	return Artifact{SHA1: digest, Size: info.Size()}, err
+}
+
 // ExtractNatives copies the platform-native libraries out of jarPath into
 // destDir, flattening any directory structure inside the archive.
 func ExtractNatives(jarPath, destDir string) (e error) {

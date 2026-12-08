@@ -189,35 +189,37 @@ func (a *App) GetVanillaVersions() ([]minecraft.VersionEntry, error) {
 	return minecraft.FetchVanillaVersions()
 }
 
-// GetLoaderVersions returns loader versions of the given fabric-like
-// loader (fabric, quilt) available for mcVersion.
-func (a *App) GetLoaderVersions(loader, mcVersion string) ([]minecraft.FabricLoaderVersion, error) {
+// GetLoaderVersions returns loader versions available for the selected game and loader.
+func (a *App) GetLoaderVersions(loader, mcVersion string) ([]minecraft.LoaderVersion, error) {
 	return minecraft.FetchLoaderVersions(loader, mcVersion)
 }
 
-// GetLoaderGameVersions returns stable game versions supported by the
-// given fabric-like loader.
+// GetLoaderGameVersions returns stable game versions supported by the selected loader.
 func (a *App) GetLoaderGameVersions(loader string) ([]string, error) {
 	return minecraft.FetchLoaderGameVersions(loader)
 }
 
-// IsInstalled reports whether the given install is already on disk.
-func (a *App) IsInstalled(loader, mcVersion, fabricVersion string) bool {
-	return minecraft.IsInstalled(loader, mcVersion, fabricVersion, java.Find)
+func javaForLoader(loader string) java.Runtime {
+	return java.Runtime{ExactMajor: loader == minecraft.NeoForge}
 }
 
-// Install downloads Minecraft (plus Fabric if requested) and emits
+// IsInstalled reports whether the given install is already on disk.
+func (a *App) IsInstalled(loader, mcVersion, loaderVersion string) bool {
+	return minecraft.IsInstalled(loader, mcVersion, loaderVersion, javaForLoader(loader).Find)
+}
+
+// Install downloads Minecraft and the selected loader and emits
 // progress events to the frontend.
-func (a *App) Install(ctx context.Context, loader, mcVersion, fabricVersion, javaComponent string) error {
+func (a *App) Install(ctx context.Context, loader, mcVersion, loaderVersion, javaComponent string) error {
 	if !a.installMu.TryLock() {
 		return fmt.Errorf("a game installation is already in progress")
 	}
 	defer a.installMu.Unlock()
 	return minecraft.Install(
 		ctx,
-		loader, mcVersion, fabricVersion, javaComponent,
+		loader, mcVersion, loaderVersion, javaComponent,
 		func(component string, major int, p minecraft.ProgressFunc) (string, error) {
-			return java.Ensure(ctx, component, major, java.ProgressFunc(p))
+			return javaForLoader(loader).Ensure(ctx, component, major, java.ProgressFunc(p))
 		},
 		a.emitProgress,
 	)
@@ -270,8 +272,8 @@ func (a *App) RepairMods(ctx context.Context, profileID, loader, mcVersion, load
 }
 
 func profileModTarget(p profile.Profile) modrinth.Target {
-	lv := p.FabricLoaderVersion
-	if lv == "" && minecraft.IsFabricLike(p.Loader) {
+	lv := p.LoaderVersion
+	if lv == "" && minecraft.HasLoaderVersion(p.Loader) {
 		lv = minecraft.InstalledLoaderVersion(p.Loader, p.MCVersion)
 	}
 	return modrinth.Target{Game: p.MCVersion, Loader: p.Loader, LoaderVersion: lv}
@@ -435,7 +437,7 @@ func (a *App) Launch(profileID string) error {
 		}
 		if err := minecraft.Launch(p, minecraft.LaunchOptions{
 			EnsureJava: func(component string, major int, pf minecraft.ProgressFunc) (string, error) {
-				return java.Ensure(a.app.Context(), component, major, java.ProgressFunc(pf))
+				return javaForLoader(p.Loader).Ensure(a.app.Context(), component, major, java.ProgressFunc(pf))
 			},
 			OnStarted:   a.setGameProc,
 			DetachAfter: detach,

@@ -28,9 +28,9 @@ func TestPreparedGameCommands(t *testing.T) {
 			if IsFabricLike(loader) {
 				mainClass = loader + ".KnotClient"
 				// Fabric/Quilt profile JSON adds JVM arguments to the base manifest.
-				inherited := FabricProfile{MainClass: mainClass, Libraries: []Library{{Name: "example:shared:2"}},
+				inherited := LoaderProfile{MainClass: mainClass, Libraries: []Library{{Name: "example:shared:2"}},
 					Arguments: &Arguments{JVM: []any{"-XX:+UnlockDiagnosticVMOptions", flag}, Game: []any{"--loaderArg"}}}
-				if err := saveManifest(dir, loaderProfileID(loader, mc, "1"), inherited); err != nil {
+				if err := saveManifest(dir, profile.LoaderID(loader, mc, "1"), inherited); err != nil {
 					t.Fatal(err)
 				}
 				// Exercise recovery of the loader version on an existing profile.
@@ -71,7 +71,7 @@ func TestPreparedGameCommands(t *testing.T) {
 
 func TestLoaderArgumentsWithLegacyMinecraftManifest(t *testing.T) {
 	base := VersionDetails{MainClass: "game.Main", MinecraftArguments: "--username ${auth_player_name}"}
-	loader := FabricProfile{MainClass: "loader.Main", Arguments: &Arguments{
+	loader := LoaderProfile{MainClass: "loader.Main", Arguments: &Arguments{
 		JVM: []any{"-Dloader=true"}, Game: []any{"--loader"},
 	}}
 	args := assembleArgs("fabric", LaunchOptions{}, &base, &loader, map[string]string{

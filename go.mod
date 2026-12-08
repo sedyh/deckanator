@@ -3,7 +3,9 @@ module deckanator
 go 1.26.11
 
 require (
+	deps.dev/util/semver v0.0.0-20261207225659-8151369c7f65
 	github.com/gofrs/flock v0.13.0
+	github.com/pelletier/go-toml/v2 v2.3.0
 	github.com/wailsapp/wails/v3 v3.1.0
 	golang.org/x/sync v0.23.0
 	golang.org/x/sys v0.48.0
@@ -269,7 +271,6 @@ require (
 	github.com/nishanths/exhaustive v0.12.0 // indirect
 	github.com/nishanths/predeclared v0.2.2 // indirect
 	github.com/nunnatsa/ginkgolinter v0.23.0 // indirect
-	github.com/pelletier/go-toml/v2 v2.3.0 // indirect
 	github.com/pierrec/lz4/v4 v4.1.22 // indirect
 	github.com/pjbgf/sha1cd v0.6.0 // indirect
 	github.com/planetscale/vtprotobuf v0.6.1-0.20240319094008-0393e58bdf10 // indirect

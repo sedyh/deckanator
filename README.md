@@ -8,6 +8,11 @@
 
 The only controller-friendly Minecraft launcher for Steam Deck with modding support.
 
+Choose Vanilla, Fabric, Quilt, or NeoForge in a profile’s **Loader** menu.
+For NeoForge, select the Minecraft version and loader build, then choose
+**Download**. Deckanator installs the matching Java runtime and applies the
+official NeoForge client patches.
+
 ![](https://github.com/user-attachments/assets/3d0af53b-c5db-4872-aade-265fac174198)
 
 ## Install on Steam Deck

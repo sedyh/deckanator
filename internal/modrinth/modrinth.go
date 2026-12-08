@@ -24,6 +24,7 @@ const (
 	depIncompatible  = "incompatible"
 	loaderFabric     = "fabric"
 	loaderQuilt      = "quilt"
+	loaderNeoForge   = "neoforge"
 	typeMod          = "mod"
 	depRequired      = "required"
 	apiBase          = "https://api.modrinth.com/v2"

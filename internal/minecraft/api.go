@@ -45,6 +45,11 @@ func IsFabricLike(loader string) bool {
 	return ok
 }
 
+// HasLoaderVersion reports whether this loader installs a child game manifest.
+func HasLoaderVersion(loader string) bool {
+	return IsFabricLike(loader) || loader == NeoForge
+}
+
 // FetchVanillaVersions returns only "release" versions from Mojang's
 // manifest, preserving manifest order (newest first).
 func FetchVanillaVersions() ([]VersionEntry, error) {
@@ -62,8 +67,23 @@ func FetchVanillaVersions() ([]VersionEntry, error) {
 }
 
 // FetchLoaderGameVersions returns stable game versions supported by the
-// given fabric-like loader.
+// selected loader.
 func FetchLoaderGameVersions(loader string) ([]string, error) {
+	if loader == NeoForge {
+		index, err := neoForgeIndex()
+		if err != nil {
+			return nil, err
+		}
+		games := make([]string, 0)
+		seen := make(map[string]bool)
+		for _, build := range index {
+			if game := build.game(); game != "" && !seen[game] {
+				seen[game] = true
+				games = append(games, game)
+			}
+		}
+		return games, nil
+	}
 	ep, ok := fabricLike[loader]
 	if !ok {
 		return nil, fmt.Errorf("unsupported loader %q", loader)
@@ -84,25 +104,39 @@ func FetchLoaderGameVersions(loader string) ([]string, error) {
 	return out, nil
 }
 
-// FetchLoaderVersions returns loader versions of the given fabric-like
-// loader available for mcVersion. Pre-release versions are dropped when
-// at least one stable version exists (Quilt's list is dominated by
-// betas and its meta has no stable flag, so filter by version string).
-func FetchLoaderVersions(loader, mcVersion string) ([]FabricLoaderVersion, error) {
+// FetchLoaderVersions lists compatible builds, with the newest stable first.
+func FetchLoaderVersions(loader, mcVersion string) ([]LoaderVersion, error) {
+	if loader == NeoForge {
+		index, err := neoForgeIndex()
+		if err != nil {
+			return nil, err
+		}
+		var versions []LoaderVersion
+		for _, build := range index {
+			if build.game() == mcVersion && mcVersion != "" {
+				versions = append(versions, LoaderVersion{Version: build.Version, Stable: !isPrerelease(build.Version)})
+			}
+		}
+		return sortLoaderVersions(versions), nil
+	}
 	ep, ok := fabricLike[loader]
 	if !ok {
 		return nil, fmt.Errorf("unsupported loader %q", loader)
 	}
 	var entries []struct {
-		Loader FabricLoaderVersion `json:"loader"`
+		Loader LoaderVersion `json:"loader"`
 	}
 	if err := request.CachedJSON(fmt.Sprintf(ep.loadersByGame, mcVersion), &entries, versionListTTL); err != nil {
 		return nil, err
 	}
-	all := make([]FabricLoaderVersion, len(entries))
+	all := make([]LoaderVersion, len(entries))
 	for i, e := range entries {
 		all[i] = e.Loader
 	}
+	return sortLoaderVersions(all), nil
+}
+
+func sortLoaderVersions(all []LoaderVersion) []LoaderVersion {
 	// Meta servers return loader lists in no guaranteed order (Quilt's
 	// per-game list is effectively shuffled): sort newest-first ourselves
 	// so [0] is genuinely the latest.
@@ -112,8 +146,8 @@ func FetchLoaderVersions(loader, mcVersion string) ([]FabricLoaderVersion, error
 	// Stable versions first (newest stable becomes the default pick),
 	// pre-releases after them: Quilt ships support for new game versions
 	// in betas, so hiding them entirely can leave no working loader.
-	stable := make([]FabricLoaderVersion, 0, len(all))
-	pre := make([]FabricLoaderVersion, 0, len(all))
+	stable := make([]LoaderVersion, 0, len(all))
+	pre := make([]LoaderVersion, 0, len(all))
 	for _, v := range all {
 		if isPrerelease(v.Version) {
 			pre = append(pre, v)
@@ -121,7 +155,7 @@ func FetchLoaderVersions(loader, mcVersion string) ([]FabricLoaderVersion, error
 			stable = append(stable, v)
 		}
 	}
-	return append(stable, pre...), nil
+	return append(stable, pre...)
 }
 
 func parseVersion(v string) ([]int, string) {
@@ -182,12 +216,12 @@ func fetchVersionDetails(ctx context.Context, url string) (*VersionDetails, erro
 	return &d, nil
 }
 
-func fetchLoaderProfile(ctx context.Context, loader, mcVersion, loaderVersion string) (*FabricProfile, error) {
+func fetchLoaderProfile(ctx context.Context, loader, mcVersion, loaderVersion string) (*LoaderProfile, error) {
 	ep, ok := fabricLike[loader]
 	if !ok {
 		return nil, fmt.Errorf("unsupported loader %q", loader)
 	}
-	var p FabricProfile
+	var p LoaderProfile
 	if err := request.JSONContext(ctx, fmt.Sprintf(ep.profile, mcVersion, loaderVersion), &p); err != nil {
 		return nil, err
 	}

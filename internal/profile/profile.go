@@ -16,13 +16,14 @@ import (
 
 // Profile describes a single Minecraft profile shown in the launcher UI.
 type Profile struct {
-	ID                  string `json:"id"`
-	Name                string `json:"name"`
-	Icon                string `json:"icon"`
-	Loader              string `json:"loader"`
-	MCVersion           string `json:"mcVersion"`
-	FabricLoaderVersion string `json:"fabricLoaderVersion,omitempty"`
-	PlayerName          string `json:"playerName,omitempty"`
+	ID        string `json:"id"`
+	Name      string `json:"name"`
+	Icon      string `json:"icon"`
+	Loader    string `json:"loader"`
+	MCVersion string `json:"mcVersion"`
+	// Keep the original JSON key so existing launcher profiles round-trip.
+	LoaderVersion string `json:"fabricLoaderVersion,omitempty"`
+	PlayerName    string `json:"playerName,omitempty"`
 }
 
 // Store is the on-disk shape persisted to profiles.json.
@@ -134,14 +135,14 @@ func Delete(id string) error {
 			continue
 		}
 		mcUsed = true
-		if p.Loader == deleted.Loader && p.FabricLoaderVersion == deleted.FabricLoaderVersion {
+		if p.Loader == deleted.Loader && p.LoaderVersion == deleted.LoaderVersion {
 			loaderUsed = true
 		}
 	}
 
 	dir := config.GameDir()
-	if deleted.Loader != "" && deleted.Loader != "vanilla" && deleted.FabricLoaderVersion != "" && !loaderUsed {
-		id := LoaderID(deleted.Loader, deleted.MCVersion, deleted.FabricLoaderVersion)
+	if deleted.Loader != "" && deleted.Loader != "vanilla" && deleted.LoaderVersion != "" && !loaderUsed {
+		id := LoaderID(deleted.Loader, deleted.MCVersion, deleted.LoaderVersion)
 		_ = os.RemoveAll(filepath.Join(dir, "versions", id))
 	}
 	if !mcUsed {
@@ -169,8 +170,7 @@ func CleanGameData() error {
 	return os.RemoveAll(config.GameDir())
 }
 
-// LoaderID returns the canonical Mojang-style version ID used by
-// fabric-like loaders ("fabric-loader-<v>-<mc>", "quilt-loader-<v>-<mc>").
+// LoaderID identifies the installed loader build shared by matching profiles.
 func LoaderID(loader, mcVersion, loaderVersion string) string {
 	return fmt.Sprintf("%s-loader-%s-%s", loader, loaderVersion, mcVersion)
 }
